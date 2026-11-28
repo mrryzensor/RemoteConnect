@@ -271,6 +271,23 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
         "F11" => Some(Key::F11),
         "F12" => Some(Key::F12),
         _ => {
+            // Map physical KeyA..KeyZ & Digit0..Digit9 directly to Windows Virtual Keys
+            // so Ctrl+C / Ctrl+V / Win+R / Alt+... combos work reliably from Android & Desktop!
+            #[cfg(target_os = "windows")]
+            {
+                if code.len() == 4 && code.starts_with("Key") {
+                    let b = code.as_bytes()[3];
+                    if b.is_ascii_uppercase() {
+                        return Some(Key::Other(b as u32));
+                    }
+                }
+                if code.len() == 6 && code.starts_with("Digit") {
+                    let b = code.as_bytes()[5];
+                    if b.is_ascii_digit() {
+                        return Some(Key::Other(b as u32));
+                    }
+                }
+            }
             let mut chars = key.chars();
             if let (Some(ch), None) = (chars.next(), chars.next()) {
                 Some(Key::Unicode(ch))

@@ -1022,12 +1022,41 @@ export function RemoteViewer({
     releaseAllStickyMods();
   };
 
+  const tapCombo = (
+    mods: Array<{ code: string; key: string }>,
+    code: string,
+    key: string
+  ) => {
+    if (!permissions.allow_input) return;
+    clientRef.current?.resumeAudio();
+    for (const m of mods) {
+      clientRef.current?.sendKeyEvent(m.code, m.key, true);
+    }
+    clientRef.current?.sendKeyEvent(code, key, true);
+    clientRef.current?.sendKeyEvent(code, key, false);
+    for (let i = mods.length - 1; i >= 0; i--) {
+      clientRef.current?.sendKeyEvent(mods[i].code, mods[i].key, false);
+    }
+    releaseAllStickyMods();
+  };
+
   const handleMobileTextInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     if (!val || !permissions.allow_input) return;
+    const hasMod =
+      stickyMods.ctrl || stickyMods.alt || stickyMods.win || stickyMods.altGr;
     for (const ch of val) {
-      clientRef.current?.sendKeyEvent("", ch, true);
-      clientRef.current?.sendKeyEvent("", ch, false);
+      if (hasMod && /^[a-zA-Z]$/.test(ch)) {
+        const upper = ch.toUpperCase();
+        clientRef.current?.sendKeyEvent(`Key${upper}`, ch.toLowerCase(), true);
+        clientRef.current?.sendKeyEvent(`Key${upper}`, ch.toLowerCase(), false);
+      } else if (hasMod && /^[0-9]$/.test(ch)) {
+        clientRef.current?.sendKeyEvent(`Digit${ch}`, ch, true);
+        clientRef.current?.sendKeyEvent(`Digit${ch}`, ch, false);
+      } else {
+        clientRef.current?.sendKeyEvent("", ch, true);
+        clientRef.current?.sendKeyEvent("", ch, false);
+      }
     }
     releaseAllStickyMods();
     e.target.value = "";
@@ -1418,84 +1447,76 @@ export function RemoteViewer({
             </button>
           )}
         </div>
-      </div>
 
-      {showSettings && (!isFullscreen || toolbarRevealed) && (
-        <div
-          className="viewer-settings-bar"
-          onMouseEnter={() => {
-            if (isFullscreen) revealToolbar();
-          }}
-          onMouseLeave={() => {
-            if (isFullscreen) scheduleHideToolbar();
-          }}
-        >
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => applyStreamConfig(60, 2000, selectedDisplay, 0.75)}
-            >
-              Ultra Fluido (60 FPS)
-            </button>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => applyStreamConfig(30, 2500, selectedDisplay, 1.0)}
-            >
-              Equilibrado (30 FPS)
-            </button>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => applyStreamConfig(30, 5500, selectedDisplay, 1.0)}
-            >
-              Alta Nitidez (5.5 Mbps)
-            </button>
+        {showSettings && (!isFullscreen || toolbarRevealed) && (
+          <div className="viewer-settings-bar">
+            <div className="viewer-settings-presets">
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => applyStreamConfig(60, 2000, selectedDisplay, 0.75)}
+              >
+                60 FPS
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => applyStreamConfig(30, 2500, selectedDisplay, 1.0)}
+              >
+                30 FPS
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => applyStreamConfig(30, 5500, selectedDisplay, 1.0)}
+              >
+                Alta (5.5 Mbps)
+              </button>
+            </div>
+            <label className="viewer-settings-slider">
+              <span>FPS ({fps})</span>
+              <input
+                type="range"
+                min={10}
+                max={60}
+                step={5}
+                value={fps}
+                onChange={(e) =>
+                  applyStreamConfig(Number(e.target.value), bitrateKbps, selectedDisplay, scale)
+                }
+              />
+            </label>
+            <label className="viewer-settings-slider">
+              <span>Bitrate ({(bitrateKbps / 1000).toFixed(1)} Mbps)</span>
+              <input
+                type="range"
+                min={500}
+                max={8000}
+                step={250}
+                value={bitrateKbps}
+                onChange={(e) =>
+                  applyStreamConfig(fps, Number(e.target.value), selectedDisplay, scale)
+                }
+              />
+            </label>
+            <label className="viewer-settings-slider">
+              <span>Escala ({Math.round(scale * 100)}%)</span>
+              <input
+                type="range"
+                min={50}
+                max={100}
+                step={5}
+                value={Math.round(scale * 100)}
+                onChange={(e) =>
+                  applyStreamConfig(
+                    fps,
+                    bitrateKbps,
+                    selectedDisplay,
+                    Number(e.target.value) / 100
+                  )
+                }
+              />
+            </label>
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            FPS ({fps}):
-            <input
-              type="range"
-              min={10}
-              max={60}
-              step={5}
-              value={fps}
-              onChange={(e) =>
-                applyStreamConfig(Number(e.target.value), bitrateKbps, selectedDisplay, scale)
-              }
-            />
-          </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            Bitrate H.264 ({(bitrateKbps / 1000).toFixed(1)} Mbps):
-            <input
-              type="range"
-              min={500}
-              max={8000}
-              step={250}
-              value={bitrateKbps}
-              onChange={(e) =>
-                applyStreamConfig(fps, Number(e.target.value), selectedDisplay, scale)
-              }
-            />
-          </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            Escala ({Math.round(scale * 100)}%):
-            <input
-              type="range"
-              min={50}
-              max={100}
-              step={5}
-              value={Math.round(scale * 100)}
-              onChange={(e) =>
-                applyStreamConfig(
-                  fps,
-                  bitrateKbps,
-                  selectedDisplay,
-                  Number(e.target.value) / 100
-                )
-              }
-            />
-          </label>
-        </div>
-      )}
+        )}
+      </div>
 
       <div
         ref={stageRef}
@@ -1662,6 +1683,102 @@ export function RemoteViewer({
             </button>
             <button className="skey-btn" onClick={() => tapSpecialKey("Backspace", "Backspace")}>
               ⌫
+            </button>
+          </div>
+
+          <div className="special-keys-row">
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyC", "c")}
+            >
+              Ctrl+C
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyV", "v")}
+            >
+              Ctrl+V
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyX", "x")}
+            >
+              Ctrl+X
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyZ", "z")}
+            >
+              Ctrl+Z
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyY", "y")}
+            >
+              Ctrl+Y
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyA", "a")}
+            >
+              Ctrl+A
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyS", "s")}
+            >
+              Ctrl+S
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "ControlLeft", key: "Control" }], "KeyF", "f")}
+            >
+              Ctrl+F
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "AltLeft", key: "Alt" }], "Tab", "Tab")}
+            >
+              Alt+Tab
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "AltLeft", key: "Alt" }], "F4", "F4")}
+            >
+              Alt+F4
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "MetaLeft", key: "Meta" }], "KeyD", "d")}
+            >
+              Win+D
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "MetaLeft", key: "Meta" }], "KeyR", "r")}
+            >
+              Win+R
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() => tapCombo([{ code: "MetaLeft", key: "Meta" }], "KeyE", "e")}
+            >
+              Win+E
+            </button>
+            <button
+              className="skey-btn"
+              onClick={() =>
+                tapCombo(
+                  [
+                    { code: "ControlLeft", key: "Control" },
+                    { code: "ShiftLeft", key: "Shift" },
+                  ],
+                  "Escape",
+                  "Escape"
+                )
+              }
+            >
+              Ctrl+Shift+Esc
             </button>
           </div>
 
