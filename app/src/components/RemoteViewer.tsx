@@ -1186,13 +1186,43 @@ export function RemoteViewer({
       {isFullscreen && !toolbarRevealed && (
         <div
           className="fullscreen-hover-zone"
-          onMouseEnter={revealToolbar}
-          onClick={revealToolbar}
+          onMouseEnter={() => {
+            if (!isTouchDevice) revealToolbar();
+          }}
         >
-          <div className="fullscreen-handle-pill">
+          <button
+            type="button"
+            className="fullscreen-handle-pill"
+            onClick={revealToolbar}
+          >
             <ChevronDown size={12} />
             Menú
-          </div>
+          </button>
+          {isTouchDevice && (
+            <>
+              <button
+                type="button"
+                className={`fullscreen-handle-pill ${showSpecialKeys ? "active" : ""}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowSpecialKeys((v) => !v);
+                }}
+              >
+                <Keyboard size={12} />
+                Teclas
+              </button>
+              <button
+                type="button"
+                className="fullscreen-handle-pill"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  mobileInputRef.current?.focus();
+                }}
+              >
+                ⌨ Teclado
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1610,21 +1640,23 @@ export function RemoteViewer({
         )}
       </div>
 
+      {isTouchDevice && permissions.allow_input && (
+        <input
+          ref={mobileInputRef}
+          type="text"
+          className="mobile-kbd-input"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          onChange={handleMobileTextInput}
+          onKeyDown={handleMobileInputKeyDown}
+          aria-label="Teclado virtual"
+        />
+      )}
+
       {showSpecialKeys && permissions.allow_input && (
         <div className="special-keys-dock">
-          <input
-            ref={mobileInputRef}
-            type="text"
-            className="mobile-kbd-input"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            onChange={handleMobileTextInput}
-            onKeyDown={handleMobileInputKeyDown}
-            aria-label="Teclado virtual"
-          />
-
           <div className="special-keys-row">
             <button
               className="skey-btn accent"

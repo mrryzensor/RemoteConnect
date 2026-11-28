@@ -961,6 +961,7 @@ html.is-android .viewer-settings-slider {
   display: flex;
   justify-content: center;
   align-items: flex-start;
+  gap: 8px;
   pointer-events: auto;
 }
 
