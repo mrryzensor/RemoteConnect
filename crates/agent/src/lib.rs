@@ -277,6 +277,8 @@ pub fn start_agent(
     config: AgentConfig,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
 ) -> AgentHandle {
+    #[cfg(target_os = "windows")]
+    win_gdi::enable_per_monitor_dpi_awareness();
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     tokio::spawn(run_agent_loop(config, event_tx, cmd_rx));

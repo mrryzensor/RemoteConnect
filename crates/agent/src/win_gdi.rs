@@ -31,9 +31,20 @@ pub(crate) fn keep_display_awake() {
     }
 }
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
 };
+
+/// Enable Per-Monitor DPI Awareness v2 so `BitBlt`, `GetCursorInfo`, `GetSystemMetrics`,
+/// and `SendInput` all operate in true 1:1 physical pixels on 125%/150%/200% displays.
+pub fn enable_per_monitor_dpi_awareness() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
 
 use crate::capture::{get_display_bounds, DisplayBounds};
 

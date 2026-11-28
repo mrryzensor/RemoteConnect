@@ -1,8 +1,101 @@
-use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+#[cfg(not(target_os = "windows"))]
+use enigo::{Button, Coordinate};
+use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use remoteconnect_protocol::MouseBtn;
 use tracing::warn;
 
 use crate::capture::DisplayBounds;
+
+#[cfg(target_os = "windows")]
+mod win_mouse {
+    use std::mem;
+    use remoteconnect_protocol::MouseBtn;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+
+    use crate::capture::DisplayBounds;
+
+    /// Convert normalized `[0.0..1.0]` coordinates on `bounds` into exact Win32
+    /// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` `[0..65535]` coordinates.
+    /// Pixel-exact at 100%, 125%, 150%, 175%, 200% DPI scaling and multi-monitor setups.
+    fn to_virtual_desk_coords(norm_x: f64, norm_y: f64, bounds: DisplayBounds) -> (i32, i32) {
+        let px = bounds.x as f64 + norm_x.clamp(0.0, 1.0) * (bounds.width.saturating_sub(1) as f64);
+        let py = bounds.y as f64 + norm_y.clamp(0.0, 1.0) * (bounds.height.saturating_sub(1) as f64);
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f64;
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f64;
+            let vw = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2) - 1) as f64;
+            let vh = (GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2) - 1) as f64;
+            let dx = (((px - vx) * 65535.0) / vw).round().clamp(0.0, 65535.0) as i32;
+            let dy = (((py - vy) * 65535.0) / vh).round().clamp(0.0, 65535.0) as i32;
+            (dx, dy)
+        }
+    }
+
+    pub fn move_mouse(norm_x: f64, norm_y: f64, bounds: DisplayBounds) {
+        let (dx, dy) = to_virtual_desk_coords(norm_x, norm_y, bounds);
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(&[input], mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    pub fn mouse_button(
+        button: MouseBtn,
+        pressed: bool,
+        norm_x: f64,
+        norm_y: f64,
+        bounds: DisplayBounds,
+    ) {
+        let (dx, dy) = to_virtual_desk_coords(norm_x, norm_y, bounds);
+        let btn_flag = match (button, pressed) {
+            (MouseBtn::Left, true) => MOUSEEVENTF_LEFTDOWN,
+            (MouseBtn::Left, false) => MOUSEEVENTF_LEFTUP,
+            (MouseBtn::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+            (MouseBtn::Right, false) => MOUSEEVENTF_RIGHTUP,
+            (MouseBtn::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (MouseBtn::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+        };
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE
+                        | MOUSEEVENTF_ABSOLUTE
+                        | MOUSEEVENTF_VIRTUALDESK
+                        | btn_flag,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            let _ = SendInput(&[input], mem::size_of::<INPUT>() as i32);
+        }
+    }
+}
 
 pub struct InputController {
     enigo: Enigo,
@@ -20,11 +113,16 @@ impl InputController {
         {
             crate::win_gdi::keep_display_awake();
             let _ = crate::win_gdi::sync_thread_to_input_desktop();
+            win_mouse::move_mouse(norm_x, norm_y, bounds);
+            return;
         }
-        let abs_x = bounds.x + (norm_x.clamp(0.0, 1.0) * (bounds.width as f64)).round() as i32;
-        let abs_y = bounds.y + (norm_y.clamp(0.0, 1.0) * (bounds.height as f64)).round() as i32;
-        if let Err(e) = self.enigo.move_mouse(abs_x, abs_y, Coordinate::Abs) {
-            warn!("move_mouse failed: {:?}", e);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let abs_x = bounds.x + (norm_x.clamp(0.0, 1.0) * (bounds.width as f64)).round() as i32;
+            let abs_y = bounds.y + (norm_y.clamp(0.0, 1.0) * (bounds.height as f64)).round() as i32;
+            if let Err(e) = self.enigo.move_mouse(abs_x, abs_y, Coordinate::Abs) {
+                warn!("move_mouse failed: {:?}", e);
+            }
         }
     }
 
@@ -36,19 +134,29 @@ impl InputController {
         norm_y: f64,
         bounds: DisplayBounds,
     ) {
-        self.move_mouse(norm_x, norm_y, bounds);
-        let btn = match button {
-            MouseBtn::Left => Button::Left,
-            MouseBtn::Right => Button::Right,
-            MouseBtn::Middle => Button::Middle,
-        };
-        let dir = if pressed {
-            Direction::Press
-        } else {
-            Direction::Release
-        };
-        if let Err(e) = self.enigo.button(btn, dir) {
-            warn!("mouse_button failed: {:?}", e);
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_gdi::keep_display_awake();
+            let _ = crate::win_gdi::sync_thread_to_input_desktop();
+            win_mouse::mouse_button(button, pressed, norm_x, norm_y, bounds);
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.move_mouse(norm_x, norm_y, bounds);
+            let btn = match button {
+                MouseBtn::Left => Button::Left,
+                MouseBtn::Right => Button::Right,
+                MouseBtn::Middle => Button::Middle,
+            };
+            let dir = if pressed {
+                Direction::Press
+            } else {
+                Direction::Release
+            };
+            if let Err(e) = self.enigo.button(btn, dir) {
+                warn!("mouse_button failed: {:?}", e);
+            }
         }
     }
 
