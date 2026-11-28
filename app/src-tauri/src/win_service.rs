@@ -63,44 +63,88 @@ pub fn is_service_installed() -> bool {
     out.status.success()
 }
 
-/// Elevate via UAC (`runas`) to install & start `RemoteConnectSvc` as `LocalSystem`,
-/// passing the current user's `config_dir` so it keeps the exact same 9-digit Device ID & PIN.
+/// Elevate via UAC (`runas`) to run our own executable with `--install-service --config-dir <dir>`
+/// (avoids PowerShell quoting pitfalls completely!).
 pub fn install_service_elevated(config_dir: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
-    let exe_str = exe.to_string_lossy().replace('\'', "''");
-    let cfg_str = config_dir.to_string_lossy().replace('\'', "''");
-
-    let ps_script = format!(
-        "sc.exe stop {svc} 2>$null; Start-Sleep -Milliseconds 400; \
-         sc.exe delete {svc} 2>$null; Start-Sleep -Milliseconds 300; \
-         $bin = '\"' + '{exe}' + '\" --service --config-dir \"' + '{cfg}' + '\"'; \
-         sc.exe create {svc} binPath= $bin start= auto obj= LocalSystem DisplayName= 'RemoteConnect System Service'; \
-         sc.exe failure {svc} reset= 86400 actions= restart/5000/restart/5000/restart/5000; \
-         sc.exe start {svc}",
-        svc = SERVICE_NAME,
-        exe = exe_str,
-        cfg = cfg_str,
-    );
-
-    run_elevated_powershell(&ps_script)
+    let args = format!("--install-service --config-dir \"{}\"", config_dir.display());
+    run_self_elevated(&exe, &args)
 }
 
-/// Elevate via UAC (`runas`) to stop & remove `RemoteConnectSvc`.
+/// Elevate via UAC (`runas`) to run our own executable with `--uninstall-service`.
 pub fn uninstall_service_elevated() -> Result<(), String> {
-    let ps_script = format!(
-        "sc.exe stop {svc} 2>$null; Start-Sleep -Milliseconds 400; sc.exe delete {svc} 2>$null",
-        svc = SERVICE_NAME
-    );
-    run_elevated_powershell(&ps_script)
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
+    run_self_elevated(&exe, "--uninstall-service")
 }
 
-fn run_elevated_powershell(script: &str) -> Result<(), String> {
+/// Executed directly inside the elevated `--install-service` child process (zero shell escaping!).
+pub fn perform_install_service(config_dir: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new("sc.exe")
+        .args(["stop", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = std::process::Command::new("sc.exe")
+        .args(["delete", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    std::thread::sleep(Duration::from_millis(400));
+
+    let bin_path = format!("\"{}\" --service --config-dir \"{}\"", exe.display(), config_dir);
+    let _ = std::process::Command::new("sc.exe")
+        .args([
+            "create",
+            SERVICE_NAME,
+            "binPath=",
+            &bin_path,
+            "start=",
+            "auto",
+            "obj=",
+            "LocalSystem",
+            "DisplayName=",
+            "RemoteConnect System Service",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+
+    let _ = std::process::Command::new("sc.exe")
+        .args([
+            "failure",
+            SERVICE_NAME,
+            "reset=",
+            "86400",
+            "actions=",
+            "restart/5000/restart/5000/restart/5000",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+
+    let _ = std::process::Command::new("sc.exe")
+        .args(["start", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+}
+
+/// Executed directly inside the elevated `--uninstall-service` child process.
+pub fn perform_uninstall_service() {
+    let _ = std::process::Command::new("sc.exe")
+        .args(["stop", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = std::process::Command::new("sc.exe")
+        .args(["delete", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+}
+
+fn run_self_elevated(exe: &Path, args: &str) -> Result<(), String> {
     let verb = to_wide("runas");
-    let file = to_wide("powershell.exe");
-    let params = to_wide(&format!(
-        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{}\"",
-        script.replace('"', "\\\"")
-    ));
+    let file = to_wide(&exe.to_string_lossy());
+    let params = to_wide(args);
     unsafe {
         let res = ShellExecuteW(
             None,

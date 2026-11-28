@@ -144,6 +144,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub autostart_initialized: bool,
     #[serde(default)]
+    pub service_initialized: bool,
+    #[serde(default)]
     pub preferences: UserPreferences,
 }
 
@@ -310,6 +312,7 @@ impl AppConfig {
             auth_token: None,
             saved_devices: vec![],
             autostart_initialized: false,
+            service_initialized: false,
             preferences: UserPreferences::default(),
         };
         cfg.save();
@@ -1434,6 +1437,17 @@ pub fn run() {
             let _ = CONFIG_DIR_OVERRIDE.set(PathBuf::from(dir));
         }
 
+        if args.iter().any(|a| a == "--install-service") {
+            let dir = cfg_dir_arg.unwrap_or_else(|| ".".into());
+            win_service::perform_install_service(&dir);
+            return;
+        }
+
+        if args.iter().any(|a| a == "--uninstall-service") {
+            win_service::perform_uninstall_service();
+            return;
+        }
+
         if args.iter().any(|a| a == "--service") {
             let dir = cfg_dir_arg.unwrap_or_else(|| ".".into());
             win_service::run_service_dispatcher(dir);
@@ -1519,6 +1533,18 @@ pub fn run() {
         } else if autostart::is_enabled() {
             // Keep registry path updated in case the portable exe was moved/replaced
             let _ = autostart::set_enabled(true);
+        }
+
+        // Automatically install the Windows LocalSystem service once on first interactive launch
+        // so Lock Screen / PIN / UAC control works out-of-the-box without manual setup.
+        #[cfg(target_os = "windows")]
+        if !bg && !initial_cfg.service_initialized && !win_service::is_service_running() {
+            initial_cfg.service_initialized = true;
+            initial_cfg.save();
+            if let Some(cfg_dir) = AppConfig::config_path().parent() {
+                let _ = win_service::install_service_elevated(cfg_dir);
+                std::thread::sleep(std::time::Duration::from_millis(1800));
+            }
         }
 
         // Determine whether to launch the native GPU UI (either by user preference/flag
