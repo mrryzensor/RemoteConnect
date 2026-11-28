@@ -118,7 +118,7 @@ export function RemoteViewer({
     altGr: boolean;
   }>({ ctrl: false, shift: false, win: false, alt: false, altGr: false });
   const mobileInputRef = useRef<HTMLInputElement>(null);
-  const [virtualCursor, setVirtualCursor] = useState<{ x: number; y: number }>({
+  const [_virtualCursor, setVirtualCursor] = useState<{ x: number; y: number }>({
     x: 0.5,
     y: 0.5,
   });
@@ -232,6 +232,7 @@ export function RemoteViewer({
         stageRef.current?.focus();
         client.setAudioMuted(effectivePrefs.mute_audio_on_connect);
         if (
+          isTouchDevice ||
           effectivePrefs.default_fps !== 30 ||
           effectivePrefs.default_bitrate_kbps !== 2500 ||
           effectivePrefs.default_scale !== 1.0
@@ -240,7 +241,8 @@ export function RemoteViewer({
             effectivePrefs.default_fps,
             effectivePrefs.default_bitrate_kbps,
             0,
-            effectivePrefs.default_scale
+            effectivePrefs.default_scale,
+            isTouchDevice
           );
         }
       },
@@ -503,7 +505,8 @@ export function RemoteViewer({
     setBitrateKbps(nextBitrateKbps);
     setSelectedDisplay(nextDisplay);
     setScale(nextScale);
-    const cursorFlag = nextShowCursor !== undefined ? nextShowCursor : false;
+    const cursorFlag =
+      nextShowCursor !== undefined ? nextShowCursor : isTouchDevice && touchMode === "cursor";
     clientRef.current?.sendStreamConfig(
       nextFps,
       nextBitrateKbps,
@@ -1239,8 +1242,8 @@ export function RemoteViewer({
                 onClick={() => {
                   const next = touchMode === "touch" ? "cursor" : "touch";
                   setTouchMode(next);
-                  // Keep remote host cursor hidden to avoid double cursor; we draw a crisp 0ms SVG pointer locally
-                  applyStreamConfig(fps, bitrateKbps, selectedDisplay, scale, false);
+                  // Show the REAL Windows system cursor (arrow, hand, I-beam, resize, loading)
+                  applyStreamConfig(fps, bitrateKbps, selectedDisplay, scale, next === "cursor");
                   if (next === "cursor") {
                     clientRef.current?.sendMouseMove(
                       virtualCursorRef.current.x,
@@ -1534,25 +1537,6 @@ export function RemoteViewer({
               onWheel={handleWheel}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {isTouchDevice && touchMode === "cursor" && (
-              <svg
-                ref={cursorElRef}
-                className="virtual-cursor-arrow"
-                viewBox="0 0 24 24"
-                style={{
-                  left: `${virtualCursor.x * 100}%`,
-                  top: `${virtualCursor.y * 100}%`,
-                }}
-              >
-                <path
-                  d="M4 2 L4 20 L9 15 L13 22 L15.6 20.6 L11.8 14 L18.5 14 Z"
-                  fill="#ffffff"
-                  stroke="#0f172a"
-                  strokeWidth="1.8"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
           </div>
         </div>
 
