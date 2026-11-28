@@ -63,7 +63,23 @@ impl InputController {
 
     pub fn key_event(&mut self, code: &str, key: &str, pressed: bool) {
         #[cfg(target_os = "windows")]
-        let _ = crate::win_gdi::sync_thread_to_input_desktop();
+        {
+            crate::win_gdi::keep_display_awake();
+            let _ = crate::win_gdi::sync_thread_to_input_desktop();
+        }
+
+        // Mobile / Android soft keyboard sends `code == ""` with literal Unicode text/characters.
+        // Using `enigo.text()` injects Win32 `KEYEVENTF_UNICODE` events, which accurately type ALL
+        // punctuation (.,;:?¿!¡@#$/()'"-_) and accents (áéíóúñ) regardless of remote keyboard layout!
+        if code.is_empty() && !key.is_empty() {
+            if pressed {
+                if let Err(e) = self.enigo.text(key) {
+                    warn!("enigo.text failed ({}): {:?}", key, e);
+                }
+            }
+            return;
+        }
+
         let dir = if pressed {
             Direction::Press
         } else {
