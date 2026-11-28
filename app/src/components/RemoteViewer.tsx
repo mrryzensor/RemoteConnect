@@ -260,13 +260,11 @@ export function RemoteViewer({
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
-            desynchronized: true,
           });
         }
         if (!canvasCtxRef.current) {
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
-            desynchronized: true,
           });
         }
         canvasCtxRef.current?.drawImage(frame, 0, 0, w, h);
@@ -286,13 +284,11 @@ export function RemoteViewer({
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
-            desynchronized: true,
           });
         }
         if (!canvasCtxRef.current) {
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
-            desynchronized: true,
           });
         }
         canvasCtxRef.current?.drawImage(bitmap, 0, 0);
@@ -583,6 +579,7 @@ export function RemoteViewer({
     smoothDy: number;
     moved: boolean;
     longPressTimer: number | null;
+    pendingTapTimer: number | null;
     rightClicked: boolean;
     lastTapTime: number;
     pendingDrag: boolean;
@@ -602,6 +599,7 @@ export function RemoteViewer({
     smoothDy: 0,
     moved: false,
     longPressTimer: null,
+    pendingTapTimer: null,
     rightClicked: false,
     lastTapTime: 0,
     pendingDrag: false,
@@ -650,7 +648,6 @@ export function RemoteViewer({
     }
 
     const t = e.touches[0];
-    const nowMs = performance.now();
     ts.startX = t.clientX;
     ts.startY = t.clientY;
     ts.lastX = t.clientX;
@@ -661,9 +658,16 @@ export function RemoteViewer({
     ts.rightClicked = false;
     ts.wasTwoFinger = false;
     ts.isDragging = false;
-    // Double-tap-and-drag: second touch within 340ms of a tap arms left-button drag
-    ts.pendingDrag =
-      touchMode === "cursor" && nowMs - ts.lastTapTime <= 340;
+    // Double-tap-and-drag (real trackpad behavior):
+    // If a second touch arrives before pendingTapTimer fires, cancel Click #1 so dragging a
+    // window title bar NEVER triggers a double-click (maximize)!
+    if (touchMode === "cursor" && ts.pendingTapTimer !== null) {
+      window.clearTimeout(ts.pendingTapTimer);
+      ts.pendingTapTimer = null;
+      ts.pendingDrag = true;
+    } else {
+      ts.pendingDrag = false;
+    }
 
     const useLongPress = effectivePrefs.right_click_gesture !== "two_finger_tap";
     if (e.touches.length === 1) {
@@ -896,12 +900,27 @@ export function RemoteViewer({
     }
 
     if (touchMode === "cursor") {
-      const cur = virtualCursorRef.current;
-      clientRef.current?.sendMouseButton("left", true, cur.x, cur.y);
-      clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
-      // Record tap timestamp so a quick second touch + drag activates left-button drag
-      ts.lastTapTime = ts.pendingDrag ? 0 : performance.now();
-      ts.pendingDrag = false;
+      const cur = { ...virtualCursorRef.current };
+      if (ts.pendingDrag) {
+        // User tapped twice quickly WITHOUT dragging -> true double-click!
+        ts.pendingDrag = false;
+        ts.lastTapTime = 0;
+        clientRef.current?.sendMouseButton("left", true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
+        clientRef.current?.sendMouseButton("left", true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
+      } else {
+        // Delay single click by 210ms so a quick 2nd touch + drag starts a clean 1-button drag
+        if (ts.pendingTapTimer !== null) {
+          window.clearTimeout(ts.pendingTapTimer);
+        }
+        ts.lastTapTime = performance.now();
+        ts.pendingTapTimer = window.setTimeout(() => {
+          ts.pendingTapTimer = null;
+          clientRef.current?.sendMouseButton("left", true, cur.x, cur.y);
+          clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
+        }, 210);
+      }
       return;
     }
 

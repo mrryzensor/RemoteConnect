@@ -72,6 +72,8 @@ export class RemoteViewerClient {
   private forceSoftwareDecoder = false;
   private lastVideoW = 0;
   private lastVideoH = 0;
+  private lastH264InputMs = 0;
+  private lastDecodedOutputMs = 0;
 
   // Ordered crypto/decode queues (prevents H.264 frame & input reordering under async WebCrypto)
   private binaryQueue: Promise<void> = Promise.resolve();
@@ -178,6 +180,7 @@ export class RemoteViewerClient {
 
     const decoder = new VideoDecoder({
       output: (frame: VideoFrame) => {
+        this.lastDecodedOutputMs = performance.now();
         this.cb.onVideoFrame(frame);
       },
       error: (err) => {
@@ -248,9 +251,26 @@ export class RemoteViewerClient {
             this.rtcControlDc.send(
               JSON.stringify({ kind: "p2p_ping", timestamp: Date.now() })
             );
-            // Keyframe watchdog: if still awaiting initial IDR keyframe, re-request it!
-            if (this.p2pMediaReady && this.awaitingKeyframe) {
-              this.requestKeyframe();
+            // Keyframe & decoder-stall watchdog:
+            // 1. If still awaiting initial IDR keyframe, re-request it.
+            // 2. If H.264 chunks are arriving but hardware VideoDecoder stopped producing output
+            //    frames for >2.2s (cold-start MediaCodec wedge), auto-reset to software decoder!
+            if (this.p2pMediaReady) {
+              const nowPerf = performance.now();
+              if (
+                !this.awaitingKeyframe &&
+                this.lastH264InputMs > 0 &&
+                this.lastH264InputMs - this.lastDecodedOutputMs > 2200 &&
+                nowPerf - this.lastDecodedOutputMs > 2200
+              ) {
+                console.warn("VideoDecoder stalled on first connect — resetting to software decoder");
+                this.forceSoftwareDecoder = true;
+                this.awaitingKeyframe = true;
+                this.lastH264InputMs = 0;
+                void this.initVideoDecoder().then(() => this.requestKeyframe());
+              } else if (this.awaitingKeyframe) {
+                this.requestKeyframe();
+              }
             }
             return;
           } catch {
@@ -737,6 +757,7 @@ export class RemoteViewerClient {
           timestamp: timestampMs * 1000, // microseconds
           data: h264Data,
         });
+        this.lastH264InputMs = performance.now();
         this.videoDecoder.decode(chunk);
       } catch {
         this.awaitingKeyframe = true;
