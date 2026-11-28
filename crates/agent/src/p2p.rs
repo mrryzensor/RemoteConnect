@@ -15,10 +15,12 @@ use remoteconnect_protocol::{E2eSession, SessionMessage};
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{info, warn};
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice::mdns::MulticastDnsMode;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -247,12 +249,16 @@ impl P2pManager {
         self.control_ready.store(false, Ordering::Release);
         self.remote_desc_set.store(false, Ordering::Release);
 
-        let api = APIBuilder::new().build();
+        let mut se = SettingEngine::default();
+        // Enable mDNS resolution so Android/Chrome `.local` LAN host candidates connect over same Wi-Fi!
+        se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryAndGather);
+        let api = APIBuilder::new().with_setting_engine(se).build();
         let config = RTCConfiguration {
             ice_servers: vec![RTCIceServer {
                 urls: vec![
                     "stun:stun.cloudflare.com:3478".to_string(),
                     "stun:stun.l.google.com:19302".to_string(),
+                    "stun:stun1.l.google.com:19302".to_string(),
                 ],
                 ..Default::default()
             }],

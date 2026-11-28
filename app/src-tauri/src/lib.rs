@@ -1112,25 +1112,15 @@ async fn install_windows_update(
                 let _ = fs::remove_file(&temp_exe);
                 return Err("El archivo descargado es demasiado pequeño o está incompleto".into());
             }
-
-            // Windows allows renaming a running .exe; move old aside and place new binary
-            let old_exe = current_exe.with_extension("exe.old");
-            let _ = fs::remove_file(&old_exe);
-            fs::rename(&current_exe, &old_exe)
-                .map_err(|e| format!("No se pudo reemplazar el ejecutable actual: {}", e))?;
-
-            if let Err(copy_err) = fs::copy(&temp_exe, &current_exe) {
-                // Rollback if copy fails
-                let _ = fs::rename(&old_exe, &current_exe);
-                return Err(format!("No se pudo copiar la nueva versión: {}", copy_err));
-            }
-            let _ = fs::remove_file(&temp_exe);
-            Ok(current_exe)
+            Ok((temp_exe, current_exe))
         })
         .await
         .map_err(|e| format!("Error interno de actualización: {}", e))??;
 
-        // Stop embedded agent & release single-instance lock before launching the updated binary
+        let (temp_exe, current_exe) = dl_result;
+        let is_bg = std::env::args().any(|a| a == "--background");
+
+        // Stop embedded agent & release single-instance lock before updating
         if let Some(st) = app.try_state::<DesktopState>() {
             if let Some(agent) = st.agent.lock().unwrap().take() {
                 agent.stop();
@@ -1138,8 +1128,26 @@ async fn install_windows_update(
         }
         single_instance::release();
 
-        let mut cmd = std::process::Command::new(&dl_result);
-        if std::env::args().any(|a| a == "--background") {
+        // If RemoteConnectSvc (LocalSystem) is installed, use the elevated --apply-update helper
+        // to stop the service, replace the locked binary, restart the service, and launch the GUI!
+        if win_service::is_service_installed() {
+            win_service::apply_update_elevated(&temp_exe, &current_exe, is_bg)?;
+            app.exit(0);
+            return Ok(());
+        }
+
+        // Standard user-mode hot-swap (unique backup name so a locked .exe.old never blocks updates)
+        let old_exe = current_exe.with_extension(format!("exe.old.{}", std::process::id()));
+        fs::rename(&current_exe, &old_exe)
+            .map_err(|e| format!("No se pudo reemplazar el ejecutable actual: {}", e))?;
+        if let Err(copy_err) = fs::copy(&temp_exe, &current_exe) {
+            let _ = fs::rename(&old_exe, &current_exe);
+            return Err(format!("No se pudo copiar la nueva versión: {}", copy_err));
+        }
+        let _ = fs::remove_file(&temp_exe);
+
+        let mut cmd = std::process::Command::new(&current_exe);
+        if is_bg {
             cmd.arg("--background");
         }
         let _ = cmd.spawn();
@@ -1435,6 +1443,14 @@ pub fn run() {
         }
         if let Some(ref dir) = cfg_dir_arg {
             let _ = CONFIG_DIR_OVERRIDE.set(PathBuf::from(dir));
+        }
+
+        if let Some(idx) = args.iter().position(|a| a == "--apply-update") {
+            if let (Some(temp), Some(target)) = (args.get(idx + 1), args.get(idx + 2)) {
+                let bg = args.iter().any(|a| a == "--background");
+                win_service::perform_apply_update(temp, target, bg);
+            }
+            return;
         }
 
         if args.iter().any(|a| a == "--install-service") {

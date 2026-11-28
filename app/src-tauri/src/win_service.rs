@@ -77,11 +77,93 @@ pub fn uninstall_service_elevated() -> Result<(), String> {
     run_self_elevated(&exe, "--uninstall-service")
 }
 
+/// Elevate via UAC (`runas`) to run the downloaded update binary with `--apply-update`,
+/// which stops `RemoteConnectSvc`, replaces the exe cleanly, restarts the service, and launches GUI.
+pub fn apply_update_elevated(temp_exe: &Path, target_exe: &Path, background: bool) -> Result<(), String> {
+    let mut args = format!(
+        "--apply-update \"{}\" \"{}\"",
+        temp_exe.display(),
+        target_exe.display()
+    );
+    if background {
+        args.push_str(" --background");
+    }
+    run_self_elevated(temp_exe, &args)
+}
+
+/// Executed inside the elevated `--apply-update <temp> <target>` process.
+pub fn perform_apply_update(temp_exe: &str, target_exe: &str, background: bool) {
+    let _ = std::process::Command::new("sc.exe")
+        .args(["stop", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    std::thread::sleep(Duration::from_millis(900));
+
+    let temp_path = Path::new(temp_exe);
+    let target_path = Path::new(target_exe);
+
+    // Move old exe aside if still held briefly, then copy new binary into place
+    for _ in 0..8 {
+        if std::fs::copy(temp_path, target_path).is_ok() {
+            break;
+        }
+        let backup = target_path.with_extension(format!("exe.old.{}", std::process::id()));
+        let _ = std::fs::rename(target_path, &backup);
+        if std::fs::copy(temp_path, target_path).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+
+    // Refresh Windows Firewall rule for the updated binary and restart RemoteConnectSvc
+    ensure_firewall_rule(target_path);
+    let _ = std::process::Command::new("sc.exe")
+        .args(["start", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+
+    let mut cmd = std::process::Command::new(target_path);
+    if background {
+        cmd.arg("--background");
+    }
+    let _ = cmd.spawn();
+}
+
+fn ensure_firewall_rule(exe: &Path) {
+    let exe_str = exe.to_string_lossy().to_string();
+    let _ = std::process::Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            "name=RemoteConnect P2P",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            "name=RemoteConnect P2P",
+            "dir=in",
+            "action=allow",
+            &format!("program={}", exe_str),
+            "enable=yes",
+            "profile=any",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+}
+
 /// Executed directly inside the elevated `--install-service` child process (zero shell escaping!).
 pub fn perform_install_service(config_dir: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    ensure_firewall_rule(&exe);
     let _ = std::process::Command::new("sc.exe")
         .args(["stop", SERVICE_NAME])
         .creation_flags(CREATE_NO_WINDOW.0)
