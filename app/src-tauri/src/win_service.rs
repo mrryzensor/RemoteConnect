@@ -1,0 +1,300 @@
+//! Windows LocalSystem Service (`RemoteConnectSvc`) for Lock Screen (`Winlogon`),
+//! PIN/Password login, and UAC secure desktop control (same architecture as RustDesk/AnyDesk).
+
+use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Security::{
+    DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TokenPrimary, TokenSessionId,
+    TOKEN_ALL_ACCESS,
+};
+use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+use windows::Win32::System::Services::{
+    RegisterServiceCtrlHandlerW, SetServiceStatus, StartServiceCtrlDispatcherW,
+    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
+    SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
+    SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+    TerminateProcess, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+pub const SERVICE_NAME: &str = "RemoteConnectSvc";
+const STILL_ACTIVE: u32 = 259;
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static mut SERVICE_STATUS_HDL: SERVICE_STATUS_HANDLE = SERVICE_STATUS_HANDLE(std::ptr::null_mut());
+static CONFIG_DIR_FOR_SVC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Returns `true` if `RemoteConnectSvc` is currently running.
+pub fn is_service_running() -> bool {
+    let Ok(out) = std::process::Command::new("sc.exe")
+        .args(["query", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+    else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.contains("RUNNING")
+}
+
+/// Returns `true` if `RemoteConnectSvc` is registered in Windows Service Control Manager.
+pub fn is_service_installed() -> bool {
+    let Ok(out) = std::process::Command::new("sc.exe")
+        .args(["query", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+    else {
+        return false;
+    };
+    out.status.success()
+}
+
+/// Elevate via UAC (`runas`) to install & start `RemoteConnectSvc` as `LocalSystem`,
+/// passing the current user's `config_dir` so it keeps the exact same 9-digit Device ID & PIN.
+pub fn install_service_elevated(config_dir: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
+    let exe_str = exe.to_string_lossy().replace('\'', "''");
+    let cfg_str = config_dir.to_string_lossy().replace('\'', "''");
+
+    let ps_script = format!(
+        "sc.exe stop {svc} 2>$null; Start-Sleep -Milliseconds 400; \
+         sc.exe delete {svc} 2>$null; Start-Sleep -Milliseconds 300; \
+         $bin = '\"' + '{exe}' + '\" --service --config-dir \"' + '{cfg}' + '\"'; \
+         sc.exe create {svc} binPath= $bin start= auto obj= LocalSystem DisplayName= 'RemoteConnect System Service'; \
+         sc.exe failure {svc} reset= 86400 actions= restart/5000/restart/5000/restart/5000; \
+         sc.exe start {svc}",
+        svc = SERVICE_NAME,
+        exe = exe_str,
+        cfg = cfg_str,
+    );
+
+    run_elevated_powershell(&ps_script)
+}
+
+/// Elevate via UAC (`runas`) to stop & remove `RemoteConnectSvc`.
+pub fn uninstall_service_elevated() -> Result<(), String> {
+    let ps_script = format!(
+        "sc.exe stop {svc} 2>$null; Start-Sleep -Milliseconds 400; sc.exe delete {svc} 2>$null",
+        svc = SERVICE_NAME
+    );
+    run_elevated_powershell(&ps_script)
+}
+
+fn run_elevated_powershell(script: &str) -> Result<(), String> {
+    let verb = to_wide("runas");
+    let file = to_wide("powershell.exe");
+    let params = to_wide(&format!(
+        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"{}\"",
+        script.replace('"', "\\\"")
+    ));
+    unsafe {
+        let res = ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            None,
+            SW_HIDE,
+        );
+        if (res.0 as isize) <= 32 {
+            return Err("Permiso de Administrador cancelado o denegado".into());
+        }
+    }
+    Ok(())
+}
+
+/// Entry point when launched by Windows SCM with `--service --config-dir <dir>`.
+pub fn run_service_dispatcher(config_dir: String) {
+    let _ = CONFIG_DIR_FOR_SVC.set(config_dir);
+    let mut name = to_wide(SERVICE_NAME);
+    let table = [
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: PWSTR(name.as_mut_ptr()),
+            lpServiceProc: Some(service_main),
+        },
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: PWSTR::null(),
+            lpServiceProc: None,
+        },
+    ];
+    unsafe {
+        let _ = StartServiceCtrlDispatcherW(table.as_ptr());
+    }
+}
+
+unsafe fn report_status(state: u32) {
+    let status = SERVICE_STATUS {
+        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+        dwCurrentState: windows::Win32::System::Services::SERVICE_STATUS_CURRENT_STATE(state),
+        dwControlsAccepted: if state == SERVICE_RUNNING.0 {
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+        } else {
+            0
+        },
+        dwWin32ExitCode: 0,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: 0,
+        dwWaitHint: 3000,
+    };
+    let _ = SetServiceStatus(SERVICE_STATUS_HDL, &status);
+}
+
+unsafe extern "system" fn service_ctrl_handler(ctrl: u32) {
+    if ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN {
+        STOP_REQUESTED.store(true, Ordering::SeqCst);
+        report_status(SERVICE_STOP_PENDING.0);
+    }
+}
+
+unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
+    let name = to_wide(SERVICE_NAME);
+    if let Ok(hdl) = RegisterServiceCtrlHandlerW(PCWSTR(name.as_ptr()), Some(service_ctrl_handler))
+    {
+        SERVICE_STATUS_HDL = hdl;
+    } else {
+        return;
+    }
+
+    report_status(SERVICE_START_PENDING.0);
+    report_status(SERVICE_RUNNING.0);
+
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => {
+            report_status(SERVICE_STOPPED.0);
+            return;
+        }
+    };
+    let cfg_dir = CONFIG_DIR_FOR_SVC
+        .get()
+        .cloned()
+        .unwrap_or_else(|| ".".into());
+
+    let mut active_child: Option<(HANDLE, u32)> = None;
+
+    while !STOP_REQUESTED.load(Ordering::SeqCst) {
+        let console_sid = WTSGetActiveConsoleSessionId();
+        if console_sid != 0xFFFF_FFFF {
+            let needs_spawn = match active_child {
+                None => true,
+                Some((h_proc, child_sid)) => {
+                    let mut exit_code = 0u32;
+                    let alive =
+                        GetExitCodeProcess(h_proc, &mut exit_code).is_ok() && exit_code == STILL_ACTIVE;
+                    if !alive || child_sid != console_sid {
+                        if alive {
+                            let _ = TerminateProcess(h_proc, 0);
+                        }
+                        let _ = CloseHandle(h_proc);
+                        active_child = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+
+            if needs_spawn {
+                if let Some(h_proc) = spawn_system_agent_in_session(&exe, &cfg_dir, console_sid) {
+                    active_child = Some((h_proc, console_sid));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    if let Some((h_proc, _)) = active_child {
+        let _ = TerminateProcess(h_proc, 0);
+        let _ = CloseHandle(h_proc);
+    }
+    report_status(SERVICE_STOPPED.0);
+}
+
+unsafe fn spawn_system_agent_in_session(
+    exe: &Path,
+    config_dir: &str,
+    session_id: u32,
+) -> Option<HANDLE> {
+    let mut proc_token = HANDLE::default();
+    if OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut proc_token).is_err() {
+        return None;
+    }
+
+    let mut dup_token = HANDLE::default();
+    let dup_ok = DuplicateTokenEx(
+        proc_token,
+        TOKEN_ALL_ACCESS,
+        None,
+        SecurityIdentification,
+        TokenPrimary,
+        &mut dup_token,
+    )
+    .is_ok();
+    let _ = CloseHandle(proc_token);
+    if !dup_ok {
+        return None;
+    }
+
+    let sid_val = session_id;
+    let set_ok = SetTokenInformation(
+        dup_token,
+        TokenSessionId,
+        &sid_val as *const u32 as *const c_void,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok();
+    if !set_ok {
+        let _ = CloseHandle(dup_token);
+        return None;
+    }
+
+    let mut desktop = to_wide("winsta0\\default");
+    let mut cmd_line = to_wide(&format!(
+        "\"{}\" --headless-agent --config-dir \"{}\"",
+        exe.display(),
+        config_dir
+    ));
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        lpDesktop: PWSTR(desktop.as_mut_ptr()),
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    let created = CreateProcessAsUserW(
+        Some(dup_token),
+        None,
+        Some(PWSTR(cmd_line.as_mut_ptr())),
+        None,
+        None,
+        false,
+        CREATE_NO_WINDOW,
+        None,
+        None,
+        &si,
+        &mut pi,
+    )
+    .is_ok();
+    let _ = CloseHandle(dup_token);
+
+    if !created {
+        return None;
+    }
+    let _ = CloseHandle(pi.hThread);
+    Some(pi.hProcess)
+}

@@ -1,5 +1,7 @@
 #[cfg(not(target_os = "android"))]
 mod native_ui;
+#[cfg(target_os = "windows")]
+mod win_service;
 #[cfg(target_os = "android")]
 mod android_host;
 
@@ -642,6 +644,21 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
         old.stop();
     }
 
+    // If the LocalSystem Windows Service is running, let it handle host connections
+    // (Lock Screen / Winlogon / UAC) without competing for the same Device ID!
+    #[cfg(target_os = "windows")]
+    if win_service::is_service_running() {
+        *state.agent_status.lock().unwrap() = "online".into();
+        let _ = app.emit(
+            "agent-event",
+            &AgentEvent::Registered {
+                device_id: cfg.device_id.clone(),
+                server_version: "SYSTEM".into(),
+            },
+        );
+        return;
+    }
+
     let agent_cfg = AgentConfig {
         server_url: cfg.server_url.clone(),
         device_id: cfg.device_id.clone(),
@@ -985,6 +1002,71 @@ async fn check_latest_release() -> Result<LatestReleaseInfo, String> {
     #[cfg(not(target_os = "windows"))]
     {
         Err("use_js_fallback".into())
+    }
+}
+
+#[tauri::command]
+fn get_system_service_status() -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        (
+            win_service::is_service_installed(),
+            win_service::is_service_running(),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        (false, false)
+    }
+}
+
+#[tauri::command]
+fn install_system_service(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let cfg_dir = AppConfig::config_path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        // Stop local user-mode agent so the SYSTEM service takes over cleanly
+        if let Some(old) = state.agent.lock().unwrap().take() {
+            old.stop();
+        }
+        win_service::install_service_elevated(&cfg_dir)?;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Some(st) = app_clone.try_state::<DesktopState>() {
+                spawn_embedded_agent(&app_clone, &st);
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, state);
+        Err("Solo disponible en Windows".into())
+    }
+}
+
+#[tauri::command]
+fn uninstall_system_service(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_service::uninstall_service_elevated()?;
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if let Some(st) = app_clone.try_state::<DesktopState>() {
+                spawn_embedded_agent(&app_clone, &st);
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("Solo disponible en Windows".into())
     }
 }
 
@@ -1334,6 +1416,77 @@ fn remove_device(state: State<'_, DesktopState>, device_id: String) -> Vec<Saved
 pub fn run() {
     let _ = tracing_subscriber::fmt::try_init();
 
+    // Parse Windows Service / Headless SYSTEM Agent CLI modes before single-instance / GUI
+    #[cfg(target_os = "windows")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        let mut cfg_dir_arg: Option<String> = None;
+        for i in 0..args.len() {
+            if args[i] == "--config-dir" {
+                if let Some(val) = args.get(i + 1) {
+                    cfg_dir_arg = Some(val.clone());
+                }
+            }
+        }
+        if let Some(ref dir) = cfg_dir_arg {
+            let _ = CONFIG_DIR_OVERRIDE.set(PathBuf::from(dir));
+        }
+
+        if args.iter().any(|a| a == "--service") {
+            let dir = cfg_dir_arg.unwrap_or_else(|| ".".into());
+            win_service::run_service_dispatcher(dir);
+            return;
+        }
+
+        if args.iter().any(|a| a == "--headless-agent") {
+            let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+            rt.block_on(async {
+                let mut cfg = AppConfig::load_or_create();
+                let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+                let handle = start_agent(
+                    AgentConfig {
+                        server_url: cfg.server_url.clone(),
+                        device_id: cfg.device_id.clone(),
+                        device_name: cfg.device_name.clone(),
+                        pin: cfg.pin.clone(),
+                        pin_enabled: cfg.pin_enabled,
+                        custom_password: cfg.custom_password.clone(),
+                        custom_password_enabled: cfg.custom_password_enabled,
+                        default_permissions: cfg.default_permissions,
+                        auto_accept: false,
+                        auth_token: cfg.auth_token.clone(),
+                    },
+                    ev_tx,
+                );
+                // Drain events and periodically sync PIN/password edits made from GUI
+                let mut reload_interval = tokio::time::interval(std::time::Duration::from_secs(4));
+                loop {
+                    tokio::select! {
+                        Some(_) = ev_rx.recv() => {}
+                        _ = reload_interval.tick() => {
+                            let latest = AppConfig::load_or_create();
+                            if latest.pin != cfg.pin
+                                || latest.pin_enabled != cfg.pin_enabled
+                                || latest.custom_password != cfg.custom_password
+                                || latest.custom_password_enabled != cfg.custom_password_enabled
+                            {
+                                cfg = latest;
+                                handle.update_access(
+                                    cfg.pin.clone(),
+                                    cfg.pin_enabled,
+                                    cfg.custom_password.clone(),
+                                    cfg.custom_password_enabled,
+                                    cfg.default_permissions,
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+            return;
+        }
+    }
+
     // Clean up leftover .exe.old from a previous automatic update on Windows
     #[cfg(target_os = "windows")]
     if let Ok(exe) = std::env::current_exe() {
@@ -1493,6 +1646,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             check_latest_release,
             get_app_version,
+            get_system_service_status,
+            install_system_service,
+            uninstall_system_service,
             has_desktop_shortcut,
             create_desktop_shortcut,
             install_windows_update,

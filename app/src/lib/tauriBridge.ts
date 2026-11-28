@@ -330,3 +330,18 @@ export async function fetchDeviceOnlineStatus(
     return null;
   }
 }
+
+export async function getSystemServiceStatus(): Promise<[boolean, boolean]> {
+  if (!isTauriEnv()) return [false, false];
+  return invoke<[boolean, boolean]>("get_system_service_status");
+}
+
+export async function installSystemService(): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke("install_system_service");
+}
+
+export async function uninstallSystemService(): Promise<void> {
+  if (!isTauriEnv()) return;
+  await invoke("uninstall_system_service");
+}

@@ -18,10 +18,13 @@ import {
 } from "../types";
 import {
   createDesktopShortcut,
+  getSystemServiceStatus,
   hasDesktopShortcut,
+  installSystemService,
   isTauriEnv,
   openFolder,
   relaunchWithUiMode,
+  uninstallSystemService,
 } from "../lib/tauriBridge";
 
 interface Props {
@@ -72,12 +75,19 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [shortcutExists, setShortcutExists] = useState(true);
   const [creatingShortcut, setCreatingShortcut] = useState(false);
+  const [svcInstalled, setSvcInstalled] = useState(false);
+  const [svcRunning, setSvcRunning] = useState(false);
+  const [svcBusy, setSvcBusy] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (isDesktopTauri) {
       void hasDesktopShortcut().then(setShortcutExists);
+      void getSystemServiceStatus().then(([inst, run]) => {
+        setSvcInstalled(inst);
+        setSvcRunning(run);
+      });
     }
   }, [isDesktopTauri]);
 
@@ -276,6 +286,49 @@ export function SettingsModal({
                     Acceso directo en el Escritorio ya configurado
                   </div>
                 )}
+
+                <div className="card">
+                  <div className="toggle-row">
+                    <div>
+                      <strong>Servicio de Sistema Windows (Pantalla de bloqueo / UAC)</strong>
+                      <div className="toggle-desc">
+                        {svcRunning
+                          ? "Activo como NT AUTHORITY\\SYSTEM — permite ver y desbloquear la pantalla de login/PIN y ventanas UAC"
+                          : "Instala el servicio SYSTEM para poder ver y escribir tu PIN/contraseña en la pantalla de bloqueo de Windows"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${svcInstalled ? "btn-secondary" : "btn-primary"}`}
+                      disabled={svcBusy}
+                      onClick={async () => {
+                        setSvcBusy(true);
+                        try {
+                          if (svcInstalled) {
+                            await uninstallSystemService();
+                          } else {
+                            await installSystemService();
+                          }
+                          window.setTimeout(() => {
+                            void getSystemServiceStatus().then(([inst, run]) => {
+                              setSvcInstalled(inst);
+                              setSvcRunning(run);
+                              setSvcBusy(false);
+                            });
+                          }, 2200);
+                        } catch {
+                          setSvcBusy(false);
+                        }
+                      }}
+                    >
+                      {svcBusy
+                        ? "Aplicando..."
+                        : svcInstalled
+                          ? "Desinstalar servicio"
+                          : "Activar servicio SYSTEM"}
+                    </button>
+                  </div>
+                </div>
               </>
             )}
 

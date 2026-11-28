@@ -612,15 +612,22 @@ export function RemoteViewer({
     wasTwoFinger: false,
   });
 
-  const getTouchNorm = (touch: React.Touch, el: HTMLCanvasElement) => {
+  const getTouchNorm = (touch: React.Touch, el: HTMLCanvasElement | null) => {
+    if (!el) return { x: 0.5, y: 0.5 };
     const rect = el.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height)),
+      x: Math.max(0, Math.min(1, (touch.clientX - rect.left) / Math.max(1, rect.width))),
+      y: Math.max(0, Math.min(1, (touch.clientY - rect.top) / Math.max(1, rect.height))),
     };
   };
 
-  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const isOverlayControlTarget = (target: EventTarget | null) => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest("button, input, a, select, .clipboard-float-bar, .viewer-overlay-msg"));
+  };
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isOverlayControlTarget(e.target)) return;
     lastTouchTimeRef.current = performance.now();
     clientRef.current?.resumeAudio();
     if (isFullscreen && toolbarRevealed) {
@@ -672,7 +679,7 @@ export function RemoteViewer({
     const useLongPress = effectivePrefs.right_click_gesture !== "two_finger_tap";
     if (e.touches.length === 1) {
       if (touchMode === "touch") {
-        const { x, y } = getTouchNorm(t, e.currentTarget);
+        const { x, y } = getTouchNorm(t, canvasRef.current);
         clientRef.current?.sendMouseMove(x, y);
         if (useLongPress) {
           ts.longPressTimer = window.setTimeout(() => {
@@ -696,7 +703,8 @@ export function RemoteViewer({
     }
   };
 
-  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isOverlayControlTarget(e.target)) return;
     lastTouchTimeRef.current = performance.now();
     if (!permissions.allow_input || e.touches.length === 0) return;
     const ts = touchStateRef.current;
@@ -836,11 +844,12 @@ export function RemoteViewer({
     const now = performance.now();
     if (now - lastMoveSentRef.current < 16) return;
     lastMoveSentRef.current = now;
-    const { x, y } = getTouchNorm(t, e.currentTarget);
+    const { x, y } = getTouchNorm(t, canvasRef.current);
     clientRef.current?.sendMouseMove(x, y);
   };
 
-  const handleTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isOverlayControlTarget(e.target)) return;
     lastTouchTimeRef.current = performance.now();
     e.preventDefault();
     const ts = touchStateRef.current;
@@ -861,7 +870,7 @@ export function RemoteViewer({
       const pos =
         touchMode === "cursor"
           ? virtualCursorRef.current
-          : getTouchNorm(e.changedTouches[0], e.currentTarget);
+          : getTouchNorm(e.changedTouches[0], canvasRef.current);
       clientRef.current?.sendMouseButton("right", true, pos.x, pos.y);
       clientRef.current?.sendMouseButton("right", false, pos.x, pos.y);
       return;
@@ -926,7 +935,7 @@ export function RemoteViewer({
 
     const t = e.changedTouches[0];
     if (!t) return;
-    const { x, y } = getTouchNorm(t, e.currentTarget);
+    const { x, y } = getTouchNorm(t, canvasRef.current);
     clientRef.current?.sendMouseButton("left", true, x, y);
     clientRef.current?.sendMouseButton("left", false, x, y);
   };
@@ -1494,6 +1503,10 @@ export function RemoteViewer({
         onPaste={handlePaste}
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleDrop}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onContextMenu={(e) => e.preventDefault()}
       >
         <div
           ref={canvasWrapRef}
@@ -1519,9 +1532,6 @@ export function RemoteViewer({
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}
               onWheel={handleWheel}
-              onTouchStart={handleTouchStart}
-              onTouchMove={handleTouchMove}
-              onTouchEnd={handleTouchEnd}
               onContextMenu={(e) => e.preventDefault()}
             />
             {isTouchDevice && touchMode === "cursor" && (

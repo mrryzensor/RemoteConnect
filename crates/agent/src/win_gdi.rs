@@ -16,10 +16,20 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
     SRCCOPY,
 };
+use windows::Win32::System::Power::{
+    SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
     DESKTOP_ACCESS_FLAGS, HDESK, UOI_NAME,
 };
+
+/// Wake the Windows display and keep it awake while a remote session is active.
+pub(crate) fn keep_display_awake() {
+    unsafe {
+        let _ = SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+}
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
@@ -172,6 +182,7 @@ impl WinGdiCapturer {
     /// When `draw_cursor` is true (e.g. Android Cursor/Trackpad mode), overlays the real
     /// Windows system cursor (arrow, hand, I-beam, resize, etc.) at its exact hotspot.
     pub fn capture_bgra(&mut self, draw_cursor: bool) -> Result<(&[u8], usize, usize)> {
+        keep_display_awake();
         unsafe {
             // Switch capture thread to active input desktop (Winlogon lock screen / UAC / Default)
             if sync_thread_to_input_desktop() {
