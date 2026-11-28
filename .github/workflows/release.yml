@@ -112,13 +112,47 @@ jobs:
             sed -i "s/\"version\": \".*\"/\"version\": \"$TAG\"/" app/src-tauri/tauri.conf.json
           fi
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Initialize & Build Android APK (Tauri 2)
         working-directory: app
         run: |
           export NDK_HOME="${ANDROID_HOME}/ndk/27.0.12077973"
+          # Use Google's Maven Central mirror to avoid Maven Central HTTP 429 rate limits on shared CI runners
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+                google()
+              }
+            }
+            repositories {
+              maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
+              google()
+            }
+          }
+          EOF
           npx tauri android init --ci
           python3 android-host-src/patch_android.py
-          npx tauri android build --apk --target aarch64
+          for attempt in 1 2 3; do
+            echo "Android APK build attempt $attempt/3..."
+            if npx tauri android build --apk --target aarch64; then
+              exit 0
+            fi
+            echo "Build attempt $attempt failed, retrying in 12s..."
+            sleep 12
+          done
+          exit 1
 
       - name: Sign APK with consistent release key
         shell: bash

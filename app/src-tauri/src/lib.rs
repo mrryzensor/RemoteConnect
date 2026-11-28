@@ -505,6 +505,7 @@ mod webview2_check {
 
 #[cfg(not(target_os = "windows"))]
 mod webview2_check {
+    #[allow(dead_code)]
     pub fn is_installed() -> bool {
         true
     }
@@ -838,13 +839,13 @@ pub(crate) mod single_instance {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 pub(crate) mod single_instance {
     pub fn acquire_or_notify(_is_background: bool) -> bool {
         true
     }
     pub fn release() {}
     pub fn spawn_reveal_listener<F: Fn() + Send + 'static>(_on_reveal: F) {}
-    #[allow(dead_code)]
     pub fn reveal_native_window() {}
 }
 
@@ -931,6 +932,7 @@ pub struct LatestReleaseInfo {
     pub android_url: String,
 }
 
+#[cfg(target_os = "windows")]
 fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
     let clean = v.trim().trim_start_matches(['v', 'V']).split('-').next().unwrap_or("");
     let mut parts = clean.split('.').map(|s| s.parse::<u32>().unwrap_or(0));
