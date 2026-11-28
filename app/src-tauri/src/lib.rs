@@ -730,6 +730,108 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) mod single_instance {
+    use std::sync::Mutex;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject,
+        EVENT_MODIFY_STATE, INFINITE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    const MUTEX_NAME: &str = "Local\\RemoteConnect_SingleInstance_Mutex_v1";
+    const EVENT_NAME: &str = "Local\\RemoteConnect_ShowWindow_Event_v1";
+
+    static MUTEX_HANDLE: Mutex<Option<isize>> = Mutex::new(None);
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Acquire the single-instance mutex. Returns `true` if this is the primary instance.
+    /// If another instance is already running, signals it to reveal its window (unless
+    /// launched with `--background`) and returns `false`.
+    pub fn acquire_or_notify(is_background: bool) -> bool {
+        unsafe {
+            let name = to_wide(MUTEX_NAME);
+            let Ok(h) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) else {
+                return true;
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(h);
+                if !is_background {
+                    let ev_name = to_wide(EVENT_NAME);
+                    if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_name.as_ptr()))
+                    {
+                        let _ = SetEvent(ev);
+                        let _ = CloseHandle(ev);
+                    }
+                }
+                return false;
+            }
+            *MUTEX_HANDLE.lock().unwrap() = Some(h.0 as isize);
+            true
+        }
+    }
+
+    /// Release the single-instance mutex right before spawning a replacement binary
+    /// (auto-update or UI-mode relaunch).
+    pub fn release() {
+        if let Some(raw) = MUTEX_HANDLE.lock().unwrap().take() {
+            unsafe {
+                let _ = CloseHandle(HANDLE(raw as *mut std::ffi::c_void));
+            }
+        }
+    }
+
+    /// Listen in a background thread for secondary-instance launch signals and invoke `on_reveal`.
+    pub fn spawn_reveal_listener<F: Fn() + Send + 'static>(on_reveal: F) {
+        std::thread::spawn(move || unsafe {
+            let ev_name = to_wide(EVENT_NAME);
+            let Ok(ev) = CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) else {
+                return;
+            };
+            loop {
+                let res = WaitForSingleObject(ev, INFINITE);
+                if res.0 == 0 {
+                    on_reveal();
+                } else {
+                    break;
+                }
+            }
+            let _ = CloseHandle(ev);
+        });
+    }
+
+    /// Bring a Win32/eframe window titled "RemoteConnect" to the foreground.
+    pub fn reveal_native_window() {
+        unsafe {
+            let title = to_wide("RemoteConnect");
+            if let Ok(hwnd) = FindWindowW(None, PCWSTR(title.as_ptr())) {
+                if !hwnd.is_invalid() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) mod single_instance {
+    pub fn acquire_or_notify(_is_background: bool) -> bool {
+        true
+    }
+    pub fn release() {}
+    pub fn spawn_reveal_listener<F: Fn() + Send + 'static>(_on_reveal: F) {}
+    #[allow(dead_code)]
+    pub fn reveal_native_window() {}
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) mod shortcut {
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
@@ -941,12 +1043,13 @@ async fn install_windows_update(
         .await
         .map_err(|e| format!("Error interno de actualización: {}", e))??;
 
-        // Stop embedded agent cleanly before launching the updated binary
+        // Stop embedded agent & release single-instance lock before launching the updated binary
         if let Some(st) = app.try_state::<DesktopState>() {
             if let Some(agent) = st.agent.lock().unwrap().take() {
                 agent.stop();
             }
         }
+        single_instance::release();
 
         let mut cmd = std::process::Command::new(&dl_result);
         if std::env::args().any(|a| a == "--background") {
@@ -1105,6 +1208,7 @@ fn relaunch_with_ui_mode(app: AppHandle, state: State<'_, DesktopState>, ui_mode
         if let Some(agent) = state.agent.lock().unwrap().take() {
             agent.stop();
         }
+        single_instance::release();
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             if normalized == "native" {
@@ -1246,6 +1350,9 @@ pub fn run() {
     let start_in_background = {
         let args: Vec<String> = std::env::args().collect();
         let bg = args.iter().any(|a| a == "--background");
+        if !single_instance::acquire_or_notify(bg) {
+            return;
+        }
         let force_native_flag = args.iter().any(|a| a == "--native");
         let force_webview_flag = args.iter().any(|a| a == "--webview");
 
@@ -1270,6 +1377,9 @@ pub fn run() {
         };
 
         if use_native_ui {
+            single_instance::spawn_reveal_listener(|| {
+                single_instance::reveal_native_window();
+            });
             native_ui::run_native_fallback(initial_cfg, bg);
             return;
         }
@@ -1335,6 +1445,12 @@ pub fn run() {
                     tray_builder = tray_builder.icon(icon);
                 }
                 let _ = tray_builder.build(app)?;
+
+                // Listen for secondary instance launch attempts -> reveal existing window
+                let app_for_reveal = app.handle().clone();
+                single_instance::spawn_reveal_listener(move || {
+                    reveal_main_window(&app_for_reveal);
+                });
 
                 // 2. Show main window only when NOT launched with --background
                 if !start_in_background {

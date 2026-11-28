@@ -1,6 +1,6 @@
 [package]
 name = "remoteconnect-desktop"
-version = "0.1.30"
+version = "0.1.31"
 description = "RemoteConnect Desktop App (Host + Viewer)"
 authors = ["RemoteConnect"]
 edition = "2021"
@@ -41,10 +41,12 @@ eframe = { version = "0.31", default-features = false, features = ["default_font
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
