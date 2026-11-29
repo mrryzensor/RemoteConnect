@@ -11,13 +11,18 @@ use std::ffi::c_void;
 use std::mem;
 
 use anyhow::{anyhow, Result};
+use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetObjectW,
+    ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_USERS, KEY_READ,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
@@ -37,6 +42,93 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
 };
+
+/// Read the live Windows `CursorBaseSize` (32..256 px) from `Control Panel\Cursors`.
+/// Works both in normal user mode (`HKCU`) and when running as `LocalSystem` (`HKEY_USERS\<SID>`).
+/// Throttled to every 40ms so shake-to-enlarge cursor animations update smoothly at ~25Hz.
+fn read_live_cursor_base_size() -> i32 {
+    thread_local! {
+        static CACHE: std::cell::Cell<(Option<std::time::Instant>, i32)> = const { std::cell::Cell::new((None, 32)) };
+    }
+    if let Some(cached) = CACHE.with(|c| {
+        let (ts, val) = c.get();
+        if let Some(t) = ts {
+            if t.elapsed() < std::time::Duration::from_millis(40) {
+                return Some(val);
+            }
+        }
+        None
+    }) {
+        return cached;
+    }
+
+    fn query_dword(root: HKEY, subkey: &str) -> Option<i32> {
+        let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+        let val_w: Vec<u16> = "CursorBaseSize"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey).is_err() {
+                return None;
+            }
+            let mut data: u32 = 0;
+            let mut size = mem::size_of::<u32>() as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                None,
+                Some(&mut data as *mut u32 as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && (16..=512).contains(&data) {
+                Some(data as i32)
+            } else {
+                None
+            }
+        }
+    }
+
+    let mut size = query_dword(HKEY_CURRENT_USER, "Control Panel\\Cursors").unwrap_or(32);
+
+    // When running under LocalSystem (RemoteConnectSvc), HKCU is SYSTEM; scan logged-in user SIDs
+    unsafe {
+        let mut idx = 0u32;
+        loop {
+            let mut name_buf = [0u16; 128];
+            let mut name_len = name_buf.len() as u32;
+            if RegEnumKeyExW(
+                HKEY_USERS,
+                idx,
+                Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+            {
+                break;
+            }
+            idx += 1;
+            let sid = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if sid.starts_with("S-1-5-21-") && !sid.ends_with("_Classes") {
+                if let Some(v) = query_dword(HKEY_USERS, &format!("{}\\Control Panel\\Cursors", sid))
+                {
+                    size = size.max(v);
+                }
+            }
+        }
+    }
+
+    CACHE.with(|c| c.set((Some(std::time::Instant::now()), size)));
+    size
+}
 
 /// Enable Per-Monitor DPI Awareness v2 so `BitBlt`, `GetCursorInfo`, `GetSystemMetrics`,
 /// and `SendInput` all operate in true 1:1 physical pixels on 125%/150%/200% displays.
@@ -231,7 +323,7 @@ impl WinGdiCapturer {
                 Some(self.screen_dc),
                 self.bounds.x,
                 self.bounds.y,
-                SRCCOPY,
+                SRCCOPY | CAPTUREBLT,
             )
             .is_err()
             {
@@ -251,7 +343,7 @@ impl WinGdiCapturer {
                     Some(self.screen_dc),
                     self.bounds.x,
                     self.bounds.y,
-                    SRCCOPY,
+                    SRCCOPY | CAPTUREBLT,
                 )
                 .map_err(|e| anyhow!("BitBlt failed: {:?}", e))?;
             }
@@ -266,29 +358,69 @@ impl WinGdiCapturer {
                     && (ci.flags.0 & CURSOR_SHOWING.0) != 0
                     && !ci.hCursor.is_invalid()
                 {
-                    let mut x = ci.ptScreenPos.x - self.bounds.x;
-                    let mut y = ci.ptScreenPos.y - self.bounds.y;
-                    cursor_sig = ((ci.ptScreenPos.x as u64) << 32)
-                        ^ (ci.ptScreenPos.y as u64)
-                        ^ ((ci.hCursor.0 as usize as u64).rotate_left(17));
+                    let mut icon_w: i32 = 32;
+                    let mut icon_h: i32 = 32;
+                    let mut hot_x: i32 = 0;
+                    let mut hot_y: i32 = 0;
                     let mut ii = ICONINFO::default();
                     if GetIconInfo(ci.hCursor.into(), &mut ii).is_ok() {
-                        x -= ii.xHotspot as i32;
-                        y -= ii.yHotspot as i32;
+                        hot_x = ii.xHotspot as i32;
+                        hot_y = ii.yHotspot as i32;
+                        let mut bm = BITMAP::default();
+                        if !ii.hbmColor.is_invalid() {
+                            if GetObjectW(
+                                HGDIOBJ(ii.hbmColor.0),
+                                mem::size_of::<BITMAP>() as i32,
+                                Some(&mut bm as *mut BITMAP as *mut c_void),
+                            ) > 0
+                                && bm.bmWidth > 0
+                                && bm.bmHeight > 0
+                            {
+                                icon_w = bm.bmWidth;
+                                icon_h = bm.bmHeight;
+                            }
+                            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+                        } else if !ii.hbmMask.is_invalid() {
+                            if GetObjectW(
+                                HGDIOBJ(ii.hbmMask.0),
+                                mem::size_of::<BITMAP>() as i32,
+                                Some(&mut bm as *mut BITMAP as *mut c_void),
+                            ) > 0
+                                && bm.bmWidth > 0
+                                && bm.bmHeight > 0
+                            {
+                                icon_w = bm.bmWidth;
+                                icon_h = (bm.bmHeight / 2).max(1);
+                            }
+                        }
                         if !ii.hbmMask.is_invalid() {
                             let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
                         }
-                        if !ii.hbmColor.is_invalid() {
-                            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
-                        }
                     }
+
+                    // Respect BOTH custom oversized HCURSOR bitmaps AND Windows live CursorBaseSize
+                    // (e.g., shake-to-enlarge cursor apps & Windows Accessibility pointer size).
+                    let base_size = read_live_cursor_base_size();
+                    let draw_w = icon_w.max(base_size);
+                    let draw_h = icon_h.max(base_size);
+                    let scaled_hot_x = (hot_x * draw_w) / icon_w.max(1);
+                    let scaled_hot_y = (hot_y * draw_h) / icon_h.max(1);
+                    let x = ci.ptScreenPos.x - self.bounds.x - scaled_hot_x;
+                    let y = ci.ptScreenPos.y - self.bounds.y - scaled_hot_y;
+
+                    cursor_sig = ((ci.ptScreenPos.x as u64) << 32)
+                        ^ (ci.ptScreenPos.y as u64)
+                        ^ ((ci.hCursor.0 as usize as u64).rotate_left(17))
+                        ^ ((draw_w as u64) << 48)
+                        ^ ((draw_h as u64) << 8);
+
                     let _ = DrawIconEx(
                         self.mem_dc,
                         x,
                         y,
                         ci.hCursor.into(),
-                        0,
-                        0,
+                        draw_w,
+                        draw_h,
                         0,
                         None,
                         DI_NORMAL,

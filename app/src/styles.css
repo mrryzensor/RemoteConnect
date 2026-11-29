@@ -1073,7 +1073,7 @@ html.is-android .viewer-settings-slider {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  cursor: default;
+  cursor: none;
   user-select: none;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7);
 }

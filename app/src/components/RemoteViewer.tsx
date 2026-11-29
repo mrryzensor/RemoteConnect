@@ -231,20 +231,13 @@ export function RemoteViewer({
         });
         stageRef.current?.focus();
         client.setAudioMuted(effectivePrefs.mute_audio_on_connect);
-        if (
-          isTouchDevice ||
-          effectivePrefs.default_fps !== 30 ||
-          effectivePrefs.default_bitrate_kbps !== 2500 ||
-          effectivePrefs.default_scale !== 1.0
-        ) {
-          client.sendStreamConfig(
-            effectivePrefs.default_fps,
-            effectivePrefs.default_bitrate_kbps,
-            0,
-            effectivePrefs.default_scale,
-            isTouchDevice
-          );
-        }
+        client.sendStreamConfig(
+          effectivePrefs.default_fps,
+          effectivePrefs.default_bitrate_kbps,
+          0,
+          effectivePrefs.default_scale,
+          !isTouchDevice || touchMode === "cursor"
+        );
       },
       onVideoFrame: (frame: VideoFrame) => {
         framesInSecond++;
@@ -506,7 +499,7 @@ export function RemoteViewer({
     setSelectedDisplay(nextDisplay);
     setScale(nextScale);
     const cursorFlag =
-      nextShowCursor !== undefined ? nextShowCursor : isTouchDevice && touchMode === "cursor";
+      nextShowCursor !== undefined ? nextShowCursor : !isTouchDevice || touchMode === "cursor";
     clientRef.current?.sendStreamConfig(
       nextFps,
       nextBitrateKbps,

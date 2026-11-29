@@ -246,7 +246,7 @@ impl StreamSettings {
             bitrate_kbps: AtomicU32::new(2500),
             display_index: AtomicUsize::new(0),
             scale_x100: AtomicU8::new(100),
-            show_cursor: AtomicBool::new(false),
+            show_cursor: AtomicBool::new(true),
             force_keyframe: AtomicBool::new(true),
             active: Arc::new(AtomicBool::new(true)),
             cached_bounds: Mutex::new(initial_bounds),
