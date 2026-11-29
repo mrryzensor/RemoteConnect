@@ -164,6 +164,7 @@ enum InputAction {
         x: f64,
         y: f64,
         bounds: DisplayBounds,
+        wake_settings: Option<Arc<StreamSettings>>,
     },
     MouseButton {
         button: MouseBtn,
@@ -193,7 +194,18 @@ fn spawn_input_worker() -> std::sync::mpsc::Sender<InputAction> {
         };
         while let Ok(action) = rx.recv() {
             match action {
-                InputAction::MouseMove { x, y, bounds } => ctrl.move_mouse(x, y, bounds),
+                InputAction::MouseMove {
+                    x,
+                    y,
+                    bounds,
+                    wake_settings,
+                } => {
+                    ctrl.move_mouse(x, y, bounds);
+                    // Wake capture thread AFTER SendInput completes so we capture the NEW cursor position!
+                    if let Some(st) = wake_settings {
+                        st.wake_capture();
+                    }
+                }
                 InputAction::MouseButton {
                     button,
                     pressed,
@@ -977,14 +989,17 @@ fn handle_session_message(
             if !sess.permissions.allow_input {
                 return;
             }
+            let wake_settings = if sess.settings.show_cursor.load(Ordering::Relaxed) {
+                Some(sess.settings.clone())
+            } else {
+                None
+            };
             let _ = input_tx.send(InputAction::MouseMove {
                 x,
                 y,
                 bounds: sess.settings.bounds(),
+                wake_settings,
             });
-            if sess.settings.show_cursor.load(Ordering::Relaxed) {
-                sess.settings.wake_capture();
-            }
         }
 
         SessionMessage::MouseButton {

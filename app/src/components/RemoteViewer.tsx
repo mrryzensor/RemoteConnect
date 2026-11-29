@@ -790,16 +790,16 @@ export function RemoteViewer({
       ts.lastX = t.clientX;
       ts.lastY = t.clientY;
 
-      // Low-pass EMA smoothing + velocity-adaptive precision curve (slow = precise, fast = swift)
-      ts.smoothDx = ts.smoothDx * 0.48 + rawDx * 0.52;
-      ts.smoothDy = ts.smoothDy * 0.48 + rawDy * 0.52;
+      // Crisp low-latency EMA smoothing + responsive velocity curve (snappy & stutter-free)
+      ts.smoothDx = ts.smoothDx * 0.22 + rawDx * 0.78;
+      ts.smoothDy = ts.smoothDy * 0.22 + rawDy * 0.78;
       const smoothSpeed = Math.hypot(ts.smoothDx, ts.smoothDy);
       const gain =
-        smoothSpeed <= 2.5
-          ? 0.62
-          : smoothSpeed >= 14
-            ? 1.35
-            : 0.62 + ((smoothSpeed - 2.5) / 11.5) * (1.35 - 0.62);
+        smoothSpeed <= 2.2
+          ? 0.88
+          : smoothSpeed >= 12
+            ? 1.7
+            : 0.88 + ((smoothSpeed - 2.2) / 9.8) * (1.7 - 0.88);
 
       const baseW =
         fitSizeRef.current?.width ||
@@ -838,7 +838,7 @@ export function RemoteViewer({
       }
 
       const now = performance.now();
-      if (now - lastMoveSentRef.current < 20) return;
+      if (now - lastMoveSentRef.current < 12) return;
       lastMoveSentRef.current = now;
       clientRef.current?.sendMouseMove(nx, ny);
       return;

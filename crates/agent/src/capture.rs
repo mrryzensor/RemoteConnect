@@ -425,8 +425,8 @@ impl H264ScreenCapturer {
 
             if let Some(mut gdi) = self.win_gdi.take() {
                 match gdi.capture_bgra(show_cursor) {
-                    Ok((bgra, src_w, src_h)) => {
-                        let hash = fast_frame_hash(bgra);
+                    Ok((bgra, src_w, src_h, cursor_sig)) => {
+                        let hash = fast_frame_hash(bgra) ^ cursor_sig;
                         if !force_keyframe && hash == self.prev_hash && self.idle_frames_skipped < 90 {
                             self.idle_frames_skipped += 1;
                             self.win_gdi = Some(gdi);

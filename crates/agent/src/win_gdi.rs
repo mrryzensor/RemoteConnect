@@ -76,8 +76,26 @@ fn desktop_name(hdesk: HDESK) -> Option<String> {
 }
 
 /// Attach the current OS thread to Windows' active input desktop (`Default`, `Winlogon` lock/login
-/// screen, or UAC secure desktop). Returns `true` if the thread switched to a different desktop.
+/// screen, or UAC secure desktop). Throttled per-thread to every 300ms to avoid kernel overhead
+/// on every 60Hz frame/mouse event while still reacting swiftly to desktop switches.
 pub(crate) fn sync_thread_to_input_desktop() -> bool {
+    thread_local! {
+        static LAST_CHECK: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let should_check = LAST_CHECK.with(|c| match c.get() {
+        Some(t) if t.elapsed() < std::time::Duration::from_millis(300) => false,
+        _ => {
+            c.set(Some(std::time::Instant::now()));
+            true
+        }
+    });
+    if !should_check {
+        return false;
+    }
+    sync_thread_to_input_desktop_now()
+}
+
+pub(crate) fn sync_thread_to_input_desktop_now() -> bool {
     unsafe {
         let Ok(input_desk) = OpenInputDesktop(
             windows::Win32::System::StationsAndDesktops::DESKTOP_CONTROL_FLAGS(0),
@@ -190,9 +208,9 @@ impl WinGdiCapturer {
     }
 
     /// Capture the monitor directly into the persistent BGRA DIB buffer.
-    /// When `draw_cursor` is true (e.g. Android Cursor/Trackpad mode), overlays the real
-    /// Windows system cursor (arrow, hand, I-beam, resize, etc.) at its exact hotspot.
-    pub fn capture_bgra(&mut self, draw_cursor: bool) -> Result<(&[u8], usize, usize)> {
+    /// Returns `(bgra_slice, width, height, cursor_sig)` where `cursor_sig` hashes the cursor
+    /// position & icon handle so even a 1px cursor move or shape change never gets hash-skipped.
+    pub fn capture_bgra(&mut self, draw_cursor: bool) -> Result<(&[u8], usize, usize, u64)> {
         keep_display_awake();
         unsafe {
             // Switch capture thread to active input desktop (Winlogon lock screen / UAC / Default)
@@ -217,6 +235,7 @@ impl WinGdiCapturer {
             )
             .is_err()
             {
+                let _ = sync_thread_to_input_desktop_now();
                 // Re-acquire desktop DC once on transient desktop switch / lock screen transition
                 let _ = ReleaseDC(None, self.screen_dc);
                 let new_dc = GetDC(None);
@@ -237,6 +256,7 @@ impl WinGdiCapturer {
                 .map_err(|e| anyhow!("BitBlt failed: {:?}", e))?;
             }
 
+            let mut cursor_sig: u64 = 0;
             if draw_cursor {
                 let mut ci = CURSORINFO {
                     cbSize: mem::size_of::<CURSORINFO>() as u32,
@@ -248,6 +268,9 @@ impl WinGdiCapturer {
                 {
                     let mut x = ci.ptScreenPos.x - self.bounds.x;
                     let mut y = ci.ptScreenPos.y - self.bounds.y;
+                    cursor_sig = ((ci.ptScreenPos.x as u64) << 32)
+                        ^ (ci.ptScreenPos.y as u64)
+                        ^ ((ci.hCursor.0 as usize as u64).rotate_left(17));
                     let mut ii = ICONINFO::default();
                     if GetIconInfo(ci.hCursor.into(), &mut ii).is_ok() {
                         x -= ii.xHotspot as i32;
@@ -274,7 +297,12 @@ impl WinGdiCapturer {
             }
 
             let slice = std::slice::from_raw_parts(self.bits_ptr, self.byte_len);
-            Ok((slice, self.bounds.width as usize, self.bounds.height as usize))
+            Ok((
+                slice,
+                self.bounds.width as usize,
+                self.bounds.height as usize,
+                cursor_sig,
+            ))
         }
     }
 }
