@@ -143,6 +143,7 @@ jobs:
           }
           EOF
           npx tauri android init --ci
+          npx tauri icon public/logo.svg
           python3 android-host-src/patch_android.py
           for attempt in 1 2 3; do
             echo "Android APK build attempt $attempt/3..."

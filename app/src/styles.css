@@ -273,6 +273,15 @@ input::placeholder {
   gap: 11px;
 }
 
+.brand-logo {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.28));
+}
+
 .brand-icon {
   width: 38px;
   height: 38px;

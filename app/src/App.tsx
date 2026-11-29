@@ -18,7 +18,6 @@ import {
   Search,
   Server,
   Settings,
-  ShieldCheck,
   Sliders,
   Sun,
   Trash2,
@@ -714,9 +713,12 @@ function MainApp() {
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
         <div className="brand">
           <div className="brand-left">
-            <div className="brand-icon">
-              <ShieldCheck size={20} />
-            </div>
+            <img
+              src="/logo.svg"
+              alt="RemoteConnect"
+              className="brand-logo"
+              draggable={false}
+            />
             <div>
               <h1>RemoteConnect</h1>
               <div className="brand-sub">Rust E2E • v{appVersion}</div>
