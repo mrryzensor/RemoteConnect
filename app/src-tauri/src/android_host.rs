@@ -855,7 +855,15 @@ async fn handle_ws(
                                 if let Some(sess) = sessions.get(&session_id) {
                                     if let Ok(plain) = sess.e2e.decrypt_b64(&payload) {
                                         if let Ok(smsg) = serde_json::from_slice::<SessionMessage>(&plain) {
-                                            handle_session_msg(smsg, sess, bridge);
+                                            // Strictly P2P signaling only over WebSocket (zero control/media relay)
+                                            if matches!(
+                                                smsg,
+                                                SessionMessage::RtcOffer { .. }
+                                                    | SessionMessage::RtcAnswer { .. }
+                                                    | SessionMessage::RtcIceCandidate { .. }
+                                            ) {
+                                                handle_session_msg(smsg, sess, bridge);
+                                            }
                                         }
                                     }
                                 }

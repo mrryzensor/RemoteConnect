@@ -25,7 +25,7 @@ export interface ViewerCallbacks {
   onVideoFrame: (frame: VideoFrame) => void;
   onBitmapFrame?: (bitmap: ImageBitmap, width: number, height: number) => void;
   onDecoderError?: (message: string) => void;
-  onTransportChange?: (mode: "p2p" | "relay") => void;
+  onTransportChange?: (mode: "p2p" | "connecting") => void;
   onMetrics: (metrics: { rttMs?: number; bytesReceived?: number }) => void;
   onClipboard: (text: string) => void;
   onClipboardFiles: (files: ClipboardFileInfo[]) => void;
@@ -63,7 +63,6 @@ export class RemoteViewerClient {
     viewerName: string;
     pin?: string;
     authToken?: string | null;
-    preferP2p?: boolean;
   } | null = null;
 
   // WebCodecs hardware-accelerated H.264 decoder
@@ -75,12 +74,11 @@ export class RemoteViewerClient {
   private lastH264InputMs = 0;
   private lastDecodedOutputMs = 0;
 
-  // Ordered crypto/decode queues (prevents H.264 frame & input reordering under async WebCrypto)
-  private binaryQueue: Promise<void> = Promise.resolve();
+  // Ordered signaling queue for WebRTC handshake messages
   private sendQueue: Promise<void> = Promise.resolve();
 
-  // Direct WebRTC P2P DataChannels (LAN / STUN UDP, automatic fallback to WS relay)
-  private preferP2p = true;
+  // Strictly Direct WebRTC P2P DataChannels (zero server relay)
+  private pendingStreamConfig: Record<string, unknown> | null = null;
   private rtcPc: RTCPeerConnection | null = null;
   private rtcControlDc: RTCDataChannel | null = null;
   private rtcMediaDc: RTCDataChannel | null = null;
@@ -217,18 +215,15 @@ export class RemoteViewerClient {
     viewerName: string;
     pin?: string;
     authToken?: string | null;
-    preferP2p?: boolean;
   }): Promise<void> {
     this.cleanupConnectionOnly();
     this.manualDisconnect = false;
     this.lastConnectParams = params;
-    this.preferP2p = params.preferP2p ?? true;
     this.cb.onStatus("connecting", "Estableciendo túnel E2E...");
 
     this.keyPair = await E2eKeyPair.generate();
 
     const ws = new WebSocket(params.serverUrl);
-    ws.binaryType = "arraybuffer";
     this.ws = ws;
 
     ws.onopen = () => {
@@ -291,11 +286,6 @@ export class RemoteViewerClient {
     ws.onmessage = (event) => {
       if (typeof event.data === "string") {
         void this.handleTextMessage(event.data);
-      } else if (event.data instanceof ArrayBuffer) {
-        const buf = event.data;
-        this.binaryQueue = this.binaryQueue
-          .then(() => this.handleBinaryPacket(buf))
-          .catch(() => {});
       }
     };
 
@@ -447,9 +437,17 @@ export class RemoteViewerClient {
           const inner = await this.e2e.decryptJson<Record<string, unknown>>(
             msg.payload as string
           );
-          this.handleSessionMessage(inner);
+          const kind = inner.kind as string;
+          // Strictly WebRTC P2P signaling only over WebSocket (zero control/media relay)
+          if (
+            kind === "rtc_offer" ||
+            kind === "rtc_answer" ||
+            kind === "rtc_ice_candidate"
+          ) {
+            this.handleSessionMessage(inner);
+          }
         } catch (err) {
-          console.error("Failed to decrypt E2E message:", err);
+          console.error("Failed to decrypt E2E signaling message:", err);
         }
         break;
       }
@@ -508,7 +506,7 @@ export class RemoteViewerClient {
       this.rtcPc = null;
     }
     if (wasP2p) {
-      this.cb.onTransportChange?.("relay");
+      this.cb.onTransportChange?.("connecting");
     }
   }
 
@@ -557,6 +555,14 @@ export class RemoteViewerClient {
       controlDc.onopen = () => {
         if (this.rtcControlDc !== controlDc) return;
         this.p2pControlReady = true;
+        if (this.pendingStreamConfig) {
+          try {
+            controlDc.send(JSON.stringify(this.pendingStreamConfig));
+          } catch {
+            // ignore
+          }
+          this.pendingStreamConfig = null;
+        }
         // Request an IDR keyframe as soon as control channel opens (prevents black screen!)
         this.requestKeyframe();
         // Immediate P2P RTT probe
@@ -595,7 +601,7 @@ export class RemoteViewerClient {
       mediaDc.onclose = () => {
         if (this.rtcMediaDc === mediaDc) {
           this.p2pMediaReady = false;
-          this.cb.onTransportChange?.("relay");
+          this.cb.onTransportChange?.("connecting");
         }
       };
       mediaDc.onmessage = (ev) => {
@@ -610,7 +616,7 @@ export class RemoteViewerClient {
         await this.sendEncryptedViaWs({ kind: "rtc_offer", sdp: offer.sdp });
       }
     } catch (err) {
-      console.warn("WebRTC P2P negotiation failed (using relay):", err);
+      console.warn("WebRTC P2P negotiation failed:", err);
       this.closeP2p();
     }
   }
@@ -669,23 +675,6 @@ export class RemoteViewerClient {
       }
       void this.handlePlainMediaPacket(full);
     }
-  }
-
-  private async handleBinaryPacket(buffer: ArrayBuffer) {
-    if (!this.e2e) return;
-    this.cb.onMetrics({ bytesReceived: buffer.byteLength });
-
-    const bytes = new Uint8Array(buffer);
-    if (bytes.length <= 36 + 28) return;
-
-    const encrypted = bytes.subarray(36);
-    let plain: Uint8Array;
-    try {
-      plain = await this.e2e.decryptBytes(encrypted);
-    } catch {
-      return;
-    }
-    await this.handlePlainMediaPacket(plain);
   }
 
   private async handlePlainMediaPacket(plain: Uint8Array) {
@@ -947,11 +936,10 @@ export class RemoteViewerClient {
         this.p2pControlReady = false;
       }
     }
-    // Lightweight control/input fallback while control DataChannel finishes opening
-    // (never relays video/audio — guarantees control works immediately on first connect!)
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.e2e && this.sessionId) {
-      return this.sendEncryptedViaWs(inner);
+    if (inner.kind === "configure_stream") {
+      this.pendingStreamConfig = inner;
     }
+    // Strictly P2P-only: never relay control/input/files through the signaling server.
     return Promise.resolve();
   }
 

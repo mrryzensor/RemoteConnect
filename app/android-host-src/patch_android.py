@@ -73,6 +73,7 @@ def main() -> None:
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -80,16 +81,24 @@ import android.content.pm.PackageInstaller
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 class MainActivity : TauriActivity() {{
@@ -97,10 +106,18 @@ class MainActivity : TauriActivity() {{
     private const val REQ_MEDIA_PROJECTION = 47822
   }}
 
+  private data class ActiveRecording(
+    val file: File,
+    val fileName: String,
+    val mimeType: String,
+    val out: FileOutputStream
+  )
+
   private var activeWebView: WebView? = null
   private var downloadedApk: File? = null
   private var installReceiverRegistered = false
   private var lastBackPressMs = 0L
+  private val activeRecordings = ConcurrentHashMap<String, ActiveRecording>()
 
   private val installAction: String
     get() = applicationContext.packageName + ".INSTALL_UPDATE_RESULT"
@@ -134,6 +151,7 @@ class MainActivity : TauriActivity() {{
     activeWebView = webView
     webView.addJavascriptInterface(AndroidUpdaterBridge(), "AndroidUpdater")
     webView.addJavascriptInterface(AndroidHostBridge(), "AndroidHost")
+    webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
 
     if (!installReceiverRegistered) {{
       val filter = IntentFilter(installAction)
@@ -250,6 +268,133 @@ class MainActivity : TauriActivity() {{
       val sharing = ScreenCaptureService.isRunning
       val a11y = RemoteControlAccessibilityService.instance != null
       return "{{\\"screenSharing\\":$sharing,\\"accessibilityEnabled\\":$a11y}}"
+    }}
+
+    @JavascriptInterface
+    fun setImmersiveMode(enabled: Boolean) {{
+      runOnUiThread {{
+        try {{
+          val controller = WindowCompat.getInsetsController(window, window.decorView)
+          controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+          if (enabled) {{
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+          }} else {{
+            controller.show(WindowInsetsCompat.Type.systemBars())
+          }}
+        }} catch (_: Exception) {{
+          // ignore on older devices
+        }}
+      }}
+    }}
+  }}
+
+  inner class AndroidRecorderBridge {{
+    @JavascriptInterface
+    fun startRecording(fileName: String, mimeType: String): String {{
+      return try {{
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {{
+          "RemoteConnect-recording.webm"
+        }}
+        val dir = File(cacheDir, "recordings")
+        dir.mkdirs()
+        val id = UUID.randomUUID().toString()
+        val tmpFile = File(dir, "$id-$safeName")
+        val out = FileOutputStream(tmpFile)
+        val cleanMime = if (mimeType.isBlank()) "video/webm" else mimeType.substringBefore(";")
+        activeRecordings[id] = ActiveRecording(tmpFile, safeName, cleanMime, out)
+        id
+      }} catch (e: Exception) {{
+        "ERR:" + (e.message ?: "No se pudo iniciar grabación")
+      }}
+    }}
+
+    @JavascriptInterface
+    fun appendChunk(id: String, base64Chunk: String): Boolean {{
+      val rec = activeRecordings[id] ?: return false
+      return try {{
+        val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+        synchronized(rec) {{
+          rec.out.write(bytes)
+        }}
+        true
+      }} catch (_: Exception) {{
+        false
+      }}
+    }}
+
+    @JavascriptInterface
+    fun finishRecording(id: String): String {{
+      val rec = activeRecordings.remove(id) ?: return "ERR:Grabación no encontrada"
+      return try {{
+        synchronized(rec) {{
+          rec.out.flush()
+          rec.out.close()
+        }}
+        if (!rec.file.exists() || rec.file.length() == 0L) {{
+          rec.file.delete()
+          return "ERR:La grabación está vacía"
+        }}
+
+        val displayPath: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+          val values = ContentValues().apply {{
+            put(MediaStore.Video.Media.DISPLAY_NAME, rec.fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, rec.mimeType)
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/RemoteConnect")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+          }}
+          val resolver = contentResolver
+          val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("MediaStore insert falló")
+          resolver.openOutputStream(uri)?.use {{ dest ->
+            FileInputStream(rec.file).use {{ src ->
+              src.copyTo(dest)
+            }}
+          }} ?: throw IllegalStateException("No se pudo abrir stream de destino")
+          values.clear()
+          values.put(MediaStore.Video.Media.IS_PENDING, 0)
+          resolver.update(uri, values, null, null)
+          "Movies/RemoteConnect/${{rec.fileName}}"
+        }} else {{
+          val moviesDir = File(
+            getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir,
+            "RemoteConnect"
+          )
+          moviesDir.mkdirs()
+          val destFile = File(moviesDir, rec.fileName)
+          FileInputStream(rec.file).use {{ src ->
+            FileOutputStream(destFile).use {{ dest ->
+              src.copyTo(dest)
+            }}
+          }}
+          destFile.absolutePath
+        }}
+
+        rec.file.delete()
+        runOnUiThread {{
+          Toast.makeText(
+            this@MainActivity,
+            "Grabación guardada en $displayPath",
+            Toast.LENGTH_LONG
+          ).show()
+        }}
+        displayPath
+      }} catch (e: Exception) {{
+        rec.file.delete()
+        "ERR:" + (e.message ?: "Error guardando grabación")
+      }}
+    }}
+
+    @JavascriptInterface
+    fun cancelRecording(id: String) {{
+      val rec = activeRecordings.remove(id) ?: return
+      try {{
+        synchronized(rec) {{
+          rec.out.close()
+        }}
+      }} catch (_: Exception) {{
+      }}
+      rec.file.delete()
     }}
   }}
 

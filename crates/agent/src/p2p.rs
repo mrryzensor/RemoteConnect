@@ -2,8 +2,7 @@
 //!
 //! Uses `remote.2mail.us` only for E2E-encrypted SDP/ICE signaling. Once connected
 //! over LAN (< 5 ms) or direct Internet UDP (15-35 ms via Cloudflare/Google STUN),
-//! video, audio, and input bypass the relay server completely. Automatically falls
-//! back to the WebSocket relay if P2P cannot connect or drops.
+//! video, audio, and input travel 100% peer-to-peer (zero server relay).
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU16, Ordering},
@@ -235,7 +234,7 @@ impl P2pManager {
         let mgr = self.clone();
         tokio::spawn(async move {
             if let Err(e) = mgr.handle_offer_inner(sdp).await {
-                warn!("WebRTC P2P offer handling failed (keeping relay): {}", e);
+                warn!("WebRTC P2P offer handling failed: {}", e);
             }
         });
     }
@@ -297,7 +296,7 @@ impl P2pManager {
             }));
         }
 
-        // Monitor connection state for automatic fallback to relay
+        // Monitor connection state to mark P2P channels unavailable on disconnect
         {
             let media_ready = self.media_ready.clone();
             let control_ready = self.control_ready.clone();

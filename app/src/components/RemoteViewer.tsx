@@ -40,6 +40,25 @@ import {
 import { RemoteViewerClient } from "../lib/viewerClient";
 import { FileTransferModal } from "./FileTransferModal";
 
+interface AndroidRecorderBridge {
+  startRecording: (fileName: string, mimeType: string) => string;
+  appendChunk: (id: string, base64Chunk: string) => boolean;
+  finishRecording: (id: string) => string;
+  cancelRecording: (id: string) => void;
+}
+
+interface AndroidHostUiBridge {
+  setImmersiveMode?: (enabled: boolean) => void;
+}
+
+function getAndroidRecorder(): AndroidRecorderBridge | undefined {
+  return (window as unknown as { AndroidRecorder?: AndroidRecorderBridge }).AndroidRecorder;
+}
+
+function getAndroidHostUi(): AndroidHostUiBridge | undefined {
+  return (window as unknown as { AndroidHost?: AndroidHostUiBridge }).AndroidHost;
+}
+
 interface Props {
   serverUrl: string;
   targetDeviceId: string;
@@ -174,16 +193,19 @@ export function RemoteViewer({
   const [liveFps, setLiveFps] = useState(0);
   const [liveKbps, setLiveKbps] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
-  const [transportMode, setTransportMode] = useState<"p2p" | "relay">("relay");
+  const [transportMode, setTransportMode] = useState<"p2p" | "connecting">("connecting");
   const [audioMuted, setAudioMuted] = useState(effectivePrefs.mute_audio_on_connect);
   const [showSettings, setShowSettings] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const autoLandscapeFsRef = useRef(false);
   const [toolbarRevealed, setToolbarRevealed] = useState(false);
   const hideToolbarTimerRef = useRef<number | null>(null);
 
   // Local-only session recording (never sent to or stored on server)
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const androidRecIdRef = useRef<string | null>(null);
+  const androidRecQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
 
@@ -339,7 +361,6 @@ export function RemoteViewer({
       viewerName,
       pin,
       authToken,
-      preferP2p: effectivePrefs.prefer_p2p,
     });
 
     return () => {
@@ -372,6 +393,38 @@ export function RemoteViewer({
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
+
+  // Auto-enter fullscreen on Android/touch when rotated to landscape, and exit when returning to portrait
+  useEffect(() => {
+    if (!isTouchDevice) return;
+    const syncOrientation = () => {
+      const isLandscape = window.innerWidth > window.innerHeight;
+      if (isLandscape) {
+        autoLandscapeFsRef.current = true;
+        setIsFullscreen(true);
+        setShowSettings(false);
+        setToolbarRevealed(false);
+      } else if (autoLandscapeFsRef.current) {
+        autoLandscapeFsRef.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    syncOrientation();
+    window.addEventListener("resize", syncOrientation);
+    window.addEventListener("orientationchange", syncOrientation);
+    return () => {
+      window.removeEventListener("resize", syncOrientation);
+      window.removeEventListener("orientationchange", syncOrientation);
+    };
+  }, [isTouchDevice]);
+
+  // Sync native Android immersive mode (hide/show status & navigation bars) with fullscreen state
+  useEffect(() => {
+    getAndroidHostUi()?.setImmersiveMode?.(isFullscreen);
+    return () => {
+      getAndroidHostUi()?.setImmersiveMode?.(false);
+    };
+  }, [isFullscreen]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -430,29 +483,90 @@ export function RemoteViewer({
       const videoStream = canvas.captureStream(Math.min(30, Math.max(15, fps)));
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
       const audioStream = clientRef.current?.getAudioStream();
-      if (audioStream) {
-        tracks.push(...audioStream.getAudioTracks());
+      const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
+      if (audioTracks.length > 0) {
+        tracks.push(...audioTracks);
       }
       const combined = new MediaStream(tracks);
-      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-        ? "video/webm;codecs=vp9,opus"
-        : MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
-          ? "video/webm;codecs=vp8,opus"
-          : "video/webm";
+      const hasAudio = audioTracks.length > 0;
+      const candidates = hasAudio
+        ? [
+            "video/webm;codecs=vp8,opus",
+            "video/webm;codecs=vp9,opus",
+            "video/webm",
+            "video/mp4",
+          ]
+        : [
+            "video/webm;codecs=vp8",
+            "video/webm;codecs=vp9",
+            "video/mp4",
+            "video/webm",
+          ];
+      const chosenMime =
+        typeof MediaRecorder !== "undefined"
+          ? candidates.find((m) => MediaRecorder.isTypeSupported(m)) || ""
+          : "";
 
-      const recorder = new MediaRecorder(combined, { mimeType });
+      let recorder: MediaRecorder;
+      try {
+        recorder = chosenMime
+          ? new MediaRecorder(combined, { mimeType: chosenMime })
+          : new MediaRecorder(combined);
+      } catch {
+        recorder = new MediaRecorder(combined);
+      }
+
+      const actualMime = recorder.mimeType || chosenMime || "video/webm";
+      const ext = actualMime.includes("mp4") ? "mp4" : "webm";
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const safeHost = hostName.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const fileName = `RemoteConnect-${safeHost}-${stamp}.${ext}`;
+
+      const androidRec = getAndroidRecorder();
+      androidRecIdRef.current = null;
+      androidRecQueueRef.current = Promise.resolve();
       recordedChunksRef.current = [];
+
+      if (androidRec) {
+        const recId = androidRec.startRecording(fileName, actualMime);
+        if (recId.startsWith("ERR:")) {
+          flashToast(recId.slice(4));
+          return;
+        }
+        androidRecIdRef.current = recId;
+      }
+
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
+        if (!ev.data || ev.data.size === 0) return;
+        const recId = androidRecIdRef.current;
+        if (androidRec && recId) {
+          const chunkBlob = ev.data;
+          androidRecQueueRef.current = androidRecQueueRef.current
+            .then(async () => {
+              const bytes = new Uint8Array(await chunkBlob.arrayBuffer());
+              androidRec.appendChunk(recId, bytesToBase64(bytes));
+            })
+            .catch(() => {});
+        } else {
           recordedChunksRef.current.push(ev.data);
         }
       };
-      recorder.onstop = async () => {
-        const blob = new Blob(recordedChunksRef.current, { type: "video/webm" });
-        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-        const safeHost = hostName.replace(/[^a-zA-Z0-9_-]/g, "_");
-        const fileName = `RemoteConnect-${safeHost}-${stamp}.webm`;
 
+      recorder.onstop = async () => {
+        const recId = androidRecIdRef.current;
+        androidRecIdRef.current = null;
+        if (androidRec && recId) {
+          await androidRecQueueRef.current;
+          const result = androidRec.finishRecording(recId);
+          if (result.startsWith("ERR:")) {
+            flashToast(result.slice(4));
+          } else {
+            flashToast(`Grabación guardada en: ${result}`);
+          }
+          return;
+        }
+
+        const blob = new Blob(recordedChunksRef.current, { type: actualMime });
         if (isTauriEnv()) {
           try {
             const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -470,12 +584,17 @@ export function RemoteViewer({
         a.download = fileName;
         a.click();
         URL.revokeObjectURL(url);
-        flashToast("Grabación guardada localmente en esta PC");
+        flashToast("Grabación guardada localmente");
       };
+
       recorder.start(1000);
       recorderRef.current = recorder;
       setIsRecording(true);
-      flashToast("Grabando sesión solo en esta PC (no se guarda en el servidor)");
+      flashToast(
+        androidRec
+          ? "Grabando sesión en Movies/RemoteConnect (solo en este dispositivo)"
+          : "Grabando sesión localmente (nunca se guarda en el servidor)"
+      );
     } catch {
       flashToast("No se pudo iniciar la grabación local en este dispositivo");
     }
@@ -1191,6 +1310,20 @@ export function RemoteViewer({
             <ChevronDown size={12} />
             Menú
           </button>
+          {isRecording && (
+            <button
+              type="button"
+              className="fullscreen-handle-pill active"
+              style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleRecording();
+              }}
+            >
+              <Square size={10} fill="currentColor" />
+              {formatRecTime(recordSeconds)}
+            </button>
+          )}
           {isTouchDevice && (
             <>
               <button
@@ -1233,7 +1366,7 @@ export function RemoteViewer({
           <strong style={{ fontSize: 14 }}>{hostName}</strong>
           <span className="viewer-badge">
             <Zap size={11} />
-            {transportMode === "p2p" ? "P2P Directo" : "Relay"}
+            {transportMode === "p2p" ? "P2P Directo" : "Conectando P2P..."}
           </span>
           <span className="viewer-badge">
             <Lock size={11} />

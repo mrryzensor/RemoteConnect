@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 use axum::{
     extract::{
@@ -16,26 +16,79 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::state::{ActiveSession, HostPeer, OutboundTx, PeerChannels, ServerState};
+use crate::state::{ActiveSession, HostPeer, OutboundTx, ServerState};
+
+/// Hard cap on any WebSocket frame (64 KB) — strictly registration & WebRTC SDP/ICE signaling only.
+const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024;
+/// Hard cap on encrypted P2P signaling payload (16 KB) — impossible to relay video, audio, or files.
+const MAX_SIGNALING_PAYLOAD_BYTES: usize = 16 * 1024;
 
 #[derive(Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
+    pub mode: &'static str,
+    pub binary_relay_enabled: bool,
+    pub max_ws_message_bytes: usize,
     pub version: &'static str,
     pub uptime_secs: u64,
     pub online_hosts: usize,
     pub active_sessions: usize,
     pub auth_required: bool,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+    pub avg_rx_bytes_per_sec: f64,
+    pub avg_tx_bytes_per_sec: f64,
+    pub total_signaling_msgs: u64,
+    pub rejected_binary_frames: u64,
+    pub rejected_oversized_relays: u64,
+    pub process_rss_kb: Option<u64>,
+}
+
+fn read_process_rss_kb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+                return Some(kb);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 pub async fn health(State(state): State<Arc<ServerState>>) -> Json<HealthResponse> {
+    let uptime_secs = state.started_at.elapsed().as_secs();
+    let denom = uptime_secs.max(1) as f64;
+    let total_rx = state.metrics.total_rx_bytes.load(Ordering::Relaxed);
+    let total_tx = state.metrics.total_tx_bytes.load(Ordering::Relaxed);
+
     Json(HealthResponse {
         status: "ok",
+        mode: "registration-and-p2p-signaling-only",
+        binary_relay_enabled: false,
+        max_ws_message_bytes: MAX_WS_MESSAGE_BYTES,
         version: env!("CARGO_PKG_VERSION"),
-        uptime_secs: state.started_at.elapsed().as_secs(),
+        uptime_secs,
         online_hosts: state.hosts.len(),
         active_sessions: state.sessions.len(),
         auth_required: state.auth_token.is_some(),
+        total_rx_bytes: total_rx,
+        total_tx_bytes: total_tx,
+        avg_rx_bytes_per_sec: ((total_rx as f64 / denom) * 100.0).round() / 100.0,
+        avg_tx_bytes_per_sec: ((total_tx as f64 / denom) * 100.0).round() / 100.0,
+        total_signaling_msgs: state.metrics.total_signaling_msgs.load(Ordering::Relaxed),
+        rejected_binary_frames: state.metrics.rejected_binary_frames.load(Ordering::Relaxed),
+        rejected_oversized_relays: state
+            .metrics
+            .rejected_oversized_relays
+            .load(Ordering::Relaxed),
+        process_rss_kb: read_process_rss_kb(),
     })
 }
 
@@ -76,7 +129,7 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
 ) -> impl IntoResponse {
-    ws.max_message_size(16 * 1024 * 1024)
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
 
@@ -87,37 +140,20 @@ enum PeerRole {
     Viewer { session_id: String },
 }
 
-fn send_signal(tx: &OutboundTx, msg: &SignalMessage) {
+fn send_signal(tx: &OutboundTx, state: &ServerState, msg: &SignalMessage) {
     if let Ok(json) = serde_json::to_string(msg) {
+        state.metrics.add_tx(json.len());
         let _ = tx.send(Message::Text(json.into()));
     }
 }
 
 async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    // High-priority control/input/signaling channel
+    // Single lightweight signaling-only channel (zero media/binary relay)
     let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Message>();
-    // Lossless media relay channel (never drops mid-GOP H.264 delta frames, avoiding macroblock corruption;
-    // backpressure is handled at the host agent before encoding)
-    let (media_tx, mut media_rx) = mpsc::unbounded_channel::<Message>();
-    let peer_ch = PeerChannels {
-        control_tx: control_tx.clone(),
-        media_tx,
-    };
 
     let write_task = tokio::spawn(async move {
-        loop {
-            let msg = tokio::select! {
-                biased;
-                m = control_rx.recv() => match m {
-                    Some(m) => m,
-                    None => break,
-                },
-                v = media_rx.recv() => match v {
-                    Some(m) => m,
-                    None => break,
-                },
-            };
+        while let Some(msg) = control_rx.recv().await {
             if ws_tx.send(msg).await.is_err() {
                 break;
             }
@@ -140,12 +176,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
         };
         match msg {
             Message::Text(text) => {
+                state.metrics.add_rx(text.len());
+                state
+                    .metrics
+                    .total_signaling_msgs
+                    .fetch_add(1, Ordering::Relaxed);
                 let parsed: SignalMessage = match serde_json::from_str(&text) {
                     Ok(m) => m,
                     Err(e) => {
                         warn!("Invalid JSON signal: {}", e);
                         send_signal(
                             &control_tx,
+                            &state,
                             &SignalMessage::Error {
                                 code: "invalid_message".into(),
                                 message: format!("Malformed signal: {}", e),
@@ -155,28 +197,15 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     }
                 };
 
-                handle_signal_message(parsed, conn_id, &mut role, &peer_ch, &state);
+                handle_signal_message(parsed, conn_id, &mut role, &control_tx, &state);
             }
-            Message::Binary(bin) => {
-                // Fast-path E2E encrypted binary frame relay:
-                // First 36 bytes = UTF-8 UUID session_id, rest = opaque E2E encrypted payload.
-                if bin.len() > 36 {
-                    if let Ok(session_id) = std::str::from_utf8(&bin[..36]) {
-                        if let Some(sess) = state.sessions.get(session_id) {
-                            if sess.established {
-                                match &role {
-                                    PeerRole::Host { .. } => {
-                                        let _ = sess.viewer_tx.media_tx.send(Message::Binary(bin));
-                                    }
-                                    PeerRole::Viewer { .. } => {
-                                        let _ = sess.host_tx.media_tx.send(Message::Binary(bin));
-                                    }
-                                    PeerRole::Unidentified => {}
-                                }
-                            }
-                        }
-                    }
-                }
+            Message::Binary(_) => {
+                // Strictly registration & P2P signaling only: binary media relay is disabled.
+                state
+                    .metrics
+                    .rejected_binary_frames
+                    .fetch_add(1, Ordering::Relaxed);
+                debug!(?role, "Rejected binary frame: server is signaling-only (zero media relay)");
             }
             Message::Ping(payload) => {
                 let _ = control_tx.send(Message::Pong(payload));
@@ -195,10 +224,9 @@ fn handle_signal_message(
     msg: SignalMessage,
     conn_id: Uuid,
     role: &mut PeerRole,
-    peer_ch: &PeerChannels,
+    tx: &OutboundTx,
     state: &Arc<ServerState>,
 ) {
-    let tx = &peer_ch.control_tx;
     match msg {
         SignalMessage::RegisterHost {
             device_id,
@@ -210,6 +238,7 @@ fn handle_signal_message(
             if !state.verify_token(&auth_token) {
                 send_signal(
                     tx,
+                    state,
                     &SignalMessage::Error {
                         code: "unauthorized".into(),
                         message: "Invalid server auth token".into(),
@@ -218,7 +247,8 @@ fn handle_signal_message(
                 return;
             }
             let normalized = normalize_device_id(&device_id);
-            let is_refresh = matches!(role, PeerRole::Host { device_id: d, .. } if d == &normalized);
+            let is_refresh =
+                matches!(role, PeerRole::Host { device_id: d, .. } if d == &normalized);
             if !is_refresh {
                 info!(
                     device_id = %normalized,
@@ -237,7 +267,7 @@ fn handle_signal_message(
                     os,
                     unattended_enabled,
                     connected_at: Utc::now(),
-                    tx: peer_ch.clone(),
+                    tx: tx.clone(),
                 },
             );
             *role = PeerRole::Host {
@@ -246,6 +276,7 @@ fn handle_signal_message(
             };
             send_signal(
                 tx,
+                state,
                 &SignalMessage::Registered {
                     device_id: normalized,
                     server_version: env!("CARGO_PKG_VERSION").into(),
@@ -263,6 +294,7 @@ fn handle_signal_message(
             if !state.verify_token(&auth_token) {
                 send_signal(
                     tx,
+                    state,
                     &SignalMessage::Error {
                         code: "unauthorized".into(),
                         message: "Invalid server auth token".into(),
@@ -275,6 +307,7 @@ fn handle_signal_message(
             let Some(host) = state.hosts.get(&target) else {
                 send_signal(
                     tx,
+                    state,
                     &SignalMessage::Error {
                         code: "host_offline".into(),
                         message: format!("Device {} is not online", target),
@@ -293,7 +326,7 @@ fn handle_signal_message(
                     session_id: session_id.clone(),
                     host_device_id: target.clone(),
                     host_tx: host_tx.clone(),
-                    viewer_tx: peer_ch.clone(),
+                    viewer_tx: tx.clone(),
                     established: false,
                     created_at: Utc::now(),
                 },
@@ -311,7 +344,8 @@ fn handle_signal_message(
             );
 
             send_signal(
-                &host_tx.control_tx,
+                &host_tx,
+                state,
                 &SignalMessage::IncomingConnection {
                     session_id,
                     viewer_name,
@@ -335,7 +369,7 @@ fn handle_signal_message(
                     host_name = Some(host.device_name.clone());
                 }
                 sess.established = accepted;
-                let viewer_tx = sess.viewer_tx.control_tx.clone();
+                let viewer_tx = sess.viewer_tx.clone();
                 drop(sess);
 
                 if !accepted {
@@ -345,6 +379,7 @@ fn handle_signal_message(
                 info!(session_id = %session_id, accepted = accepted, "Host responded to session");
                 send_signal(
                     &viewer_tx,
+                    state,
                     &SignalMessage::SessionReady {
                         session_id,
                         accepted,
@@ -362,6 +397,19 @@ fn handle_signal_message(
             session_id,
             payload,
         } => {
+            // Strictly limited to small E2E-encrypted WebRTC SDP/ICE handshake messages (<= 16 KB).
+            if payload.len() > MAX_SIGNALING_PAYLOAD_BYTES {
+                state
+                    .metrics
+                    .rejected_oversized_relays
+                    .fetch_add(1, Ordering::Relaxed);
+                debug!(
+                    session_id = %session_id,
+                    bytes = payload.len(),
+                    "Rejected oversized signaling payload"
+                );
+                return;
+            }
             if let Some(sess) = state.sessions.get(&session_id) {
                 if !sess.established {
                     return;
@@ -371,8 +419,8 @@ fn handle_signal_message(
                     payload,
                 };
                 match role {
-                    PeerRole::Host { .. } => send_signal(&sess.viewer_tx.control_tx, &forward),
-                    PeerRole::Viewer { .. } => send_signal(&sess.host_tx.control_tx, &forward),
+                    PeerRole::Host { .. } => send_signal(&sess.viewer_tx, state, &forward),
+                    PeerRole::Viewer { .. } => send_signal(&sess.host_tx, state, &forward),
                     PeerRole::Unidentified => {}
                 }
             }
@@ -383,15 +431,15 @@ fn handle_signal_message(
                 info!(session_id = %session_id, ?reason, "Session disconnected");
                 let disc = SignalMessage::Disconnect { session_id, reason };
                 match role {
-                    PeerRole::Host { .. } => send_signal(&sess.viewer_tx.control_tx, &disc),
-                    PeerRole::Viewer { .. } => send_signal(&sess.host_tx.control_tx, &disc),
+                    PeerRole::Host { .. } => send_signal(&sess.viewer_tx, state, &disc),
+                    PeerRole::Viewer { .. } => send_signal(&sess.host_tx, state, &disc),
                     PeerRole::Unidentified => {}
                 }
             }
         }
 
         SignalMessage::Ping { timestamp } => {
-            send_signal(tx, &SignalMessage::Pong { timestamp });
+            send_signal(tx, state, &SignalMessage::Pong { timestamp });
         }
 
         other => {
@@ -404,7 +452,6 @@ fn cleanup_peer(role: &PeerRole, state: &Arc<ServerState>) {
     match role {
         PeerRole::Host { device_id, conn_id } => {
             // CRITICAL: Only remove the host if this exact connection is still the active one!
-            // Prevents an old stale socket closing late from wiping a newly reconnected host.
             let removed = state
                 .hosts
                 .remove_if(device_id, |_, host| host.conn_id == *conn_id)
@@ -432,7 +479,8 @@ fn cleanup_peer(role: &PeerRole, state: &Arc<ServerState>) {
             for sid in affected {
                 if let Some((_, sess)) = state.sessions.remove(&sid) {
                     send_signal(
-                        &sess.viewer_tx.control_tx,
+                        &sess.viewer_tx,
+                        state,
                         &SignalMessage::Disconnect {
                             session_id: sid,
                             reason: Some("Host went offline".into()),
@@ -445,7 +493,8 @@ fn cleanup_peer(role: &PeerRole, state: &Arc<ServerState>) {
             if let Some((_, sess)) = state.sessions.remove(session_id) {
                 info!(session_id = %session_id, "Viewer disconnected");
                 send_signal(
-                    &sess.host_tx.control_tx,
+                    &sess.host_tx,
+                    state,
                     &SignalMessage::Disconnect {
                         session_id: session_id.clone(),
                         reason: Some("Viewer disconnected".into()),

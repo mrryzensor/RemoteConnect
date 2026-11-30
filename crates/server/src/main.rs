@@ -18,7 +18,7 @@ use crate::state::ServerState;
 #[derive(Parser, Debug)]
 #[command(
     name = "remoteconnect-server",
-    about = "Self-hosted Rust rendezvous & E2E encrypted relay server for RemoteConnect"
+    about = "Self-hosted Rust registration & P2P signaling-only server for RemoteConnect (zero media relay)"
 )]
 struct Args {
     /// Address and port to listen on

@@ -486,25 +486,6 @@ export function SettingsModal({
 
               <label className="toggle-row">
                 <div>
-                  <strong>Preferir conexión directa P2P (WebRTC)</strong>
-                  <div className="toggle-desc">
-                    Conecta directo entre PCs para mínima latencia, con respaldo automático al servidor
-                  </div>
-                </div>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={prefs.prefer_p2p}
-                    onChange={(e) =>
-                      setPrefs((p) => ({ ...p, prefer_p2p: e.target.checked }))
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-
-              <label className="toggle-row">
-                <div>
                   <strong>Iniciar sesiones con audio silenciado</strong>
                   <div className="toggle-desc">
                     Puedes activar el audio en cualquier momento desde la barra del visor

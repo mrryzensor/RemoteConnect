@@ -943,10 +943,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     .text("Bitrate H.264 (kbps)"),
                                 );
                                 ui.checkbox(
-                                    &mut self.prefs_draft.prefer_p2p,
-                                    "Preferir conexión directa P2P (WebRTC)",
-                                );
-                                ui.checkbox(
                                     &mut self.prefs_draft.mute_audio_on_connect,
                                     "Silenciar audio al conectar",
                                 );
