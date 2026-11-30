@@ -129,7 +129,9 @@ async fn main() -> anyhow::Result<()> {
             AgentEvent::Error { message } => {
                 info!("Agent error: {}", message);
             }
-            AgentEvent::Connecting { .. } => {}
+            AgentEvent::Connecting { .. }
+            | AgentEvent::VoiceCallState { .. }
+            | AgentEvent::ChatMessage { .. } => {}
         }
     }
 

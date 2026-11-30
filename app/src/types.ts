@@ -23,6 +23,11 @@ export interface UserPreferences {
   recordings_dir: string;
   minimize_to_tray: boolean;
   show_host_widget: boolean;
+  widget_border_radius: number;
+  widget_opacity: number;
+  widget_position: "bottom_right" | "bottom_left" | "top_right" | "top_left";
+  widget_compact: boolean;
+  widget_show_chat_button: boolean;
   default_fps: number;
   default_bitrate_kbps: number;
   default_scale: number;
@@ -36,6 +41,11 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   recordings_dir: "",
   minimize_to_tray: true,
   show_host_widget: true,
+  widget_border_radius: 12,
+  widget_opacity: 92,
+  widget_position: "bottom_right",
+  widget_compact: false,
+  widget_show_chat_button: true,
   default_fps: 30,
   default_bitrate_kbps: 2500,
   default_scale: 1.0,
@@ -88,7 +98,17 @@ export type AgentEvent =
   | { event: "incoming_request"; session_id: string; viewer_name: string }
   | { event: "session_started"; session_id: string; viewer_name: string }
   | { event: "session_ended"; session_id: string; reason: string }
+  | { event: "voice_call_state"; session_id: string; state: "idle" | "ringing" | "active"; muted: boolean }
+  | { event: "chat_message"; session_id: string; sender: string; text: string; timestamp: number }
   | { event: "error"; message: string };
+
+export interface ChatMessageItem {
+  id: string;
+  sender: string;
+  text: string;
+  timestamp: number;
+  isSelf: boolean;
+}
 
 export interface IncomingApproval {
   session_id: string;

@@ -208,6 +208,67 @@ export async function hideWidgetWindow(): Promise<void> {
   }
 }
 
+export async function resizeWidgetWindow(width: number, height: number): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("resize_widget_window", { width, height }).catch(() => {});
+  }
+}
+
+export async function voiceCallControl(
+  sessionId: string,
+  action: "start" | "accept" | "end" | "mute" | "unmute"
+): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("voice_call_control", { sessionId, action }).catch(() => {});
+  }
+}
+
+export async function sendHostChat(sessionId: string, text: string): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("send_host_chat", { sessionId, text }).catch(() => {});
+  }
+}
+
+export async function startViewerMic(): Promise<boolean> {
+  if (isTauriEnv()) {
+    return invoke<boolean>("start_viewer_mic").catch(() => false);
+  }
+  return false;
+}
+
+export async function stopViewerMic(): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("stop_viewer_mic").catch(() => {});
+  }
+}
+
+export async function setViewerMicMuted(muted: boolean): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("set_viewer_mic_muted", { muted }).catch(() => {});
+  }
+}
+
+export async function onViewerMicPcm(
+  cb: (chunk: { sample_rate: number; channels: number; pcm_b64: string }) => void
+): Promise<() => void> {
+  if (isTauriEnv()) {
+    return listen<{ sample_rate: number; channels: number; pcm_b64: string }>(
+      "viewer-mic-pcm",
+      (event) => cb(event.payload)
+    );
+  }
+  return () => {};
+}
+
+export async function onPreferencesUpdated(
+  cb: (prefs: UserPreferences) => void
+): Promise<() => void> {
+  if (isTauriEnv()) {
+    return listen<UserPreferences>("preferences-updated", (event) => cb(event.payload));
+  }
+  return () => {};
+}
+
 export async function updatePreferences(
   preferences: UserPreferences
 ): Promise<AppConfig> {

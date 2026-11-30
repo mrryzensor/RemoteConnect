@@ -24,6 +24,8 @@ def main() -> None:
         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />',
         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+        '    <uses-permission android:name="android.permission.RECORD_AUDIO" />',
+        '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     ]
     to_add = "\n".join(p for p in perms if p.strip() not in manifest)
     if to_add:
@@ -70,6 +72,7 @@ def main() -> None:
     # 5. Write unified MainActivity.kt (AndroidUpdater + AndroidHost + double-back)
     main_kt = f"""{pkg_line}
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -78,6 +81,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -89,6 +98,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -99,11 +110,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class MainActivity : TauriActivity() {{
   companion object {{
     private const val REQ_MEDIA_PROJECTION = 47822
+    private const val REQ_RECORD_AUDIO = 47823
   }}
 
   private data class ActiveRecording(
@@ -118,6 +131,9 @@ class MainActivity : TauriActivity() {{
   private var installReceiverRegistered = false
   private var lastBackPressMs = 0L
   private val activeRecordings = ConcurrentHashMap<String, ActiveRecording>()
+  private val voiceMicActive = AtomicBoolean(false)
+  private val voiceMicMuted = AtomicBoolean(false)
+  private var pendingVoiceStart = false
 
   private val installAction: String
     get() = applicationContext.packageName + ".INSTALL_UPDATE_RESULT"
@@ -152,6 +168,7 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidUpdaterBridge(), "AndroidUpdater")
     webView.addJavascriptInterface(AndroidHostBridge(), "AndroidHost")
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
+    webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
 
     if (!installReceiverRegistered) {{
       val filter = IntentFilter(installAction)
@@ -395,6 +412,120 @@ class MainActivity : TauriActivity() {{
       }} catch (_: Exception) {{
       }}
       rec.file.delete()
+    }}
+  }}
+
+  private fun startNativeAndroidMicLoop() {{
+    if (!voiceMicActive.compareAndSet(false, true)) return
+    voiceMicMuted.set(false)
+    thread(start = true, name = "rc-android-mic") {{
+      var recorder: AudioRecord? = null
+      var aec: AcousticEchoCanceler? = null
+      var ns: NoiseSuppressor? = null
+      try {{
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+          sampleRate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(2560)
+        recorder = AudioRecord(
+          MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+          sampleRate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          minBuf * 2
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {{
+          voiceMicActive.set(false)
+          return@thread
+        }}
+        val sessionId = recorder.audioSessionId
+        if (AcousticEchoCanceler.isAvailable()) {{
+          aec = AcousticEchoCanceler.create(sessionId)?.apply {{ enabled = true }}
+        }}
+        if (NoiseSuppressor.isAvailable()) {{
+          ns = NoiseSuppressor.create(sessionId)?.apply {{ enabled = true }}
+        }}
+        recorder.startRecording()
+        // 40ms @ 16kHz mono i16 = 640 samples = 1280 bytes
+        val buf = ByteArray(1280)
+        while (voiceMicActive.get()) {{
+          val read = recorder.read(buf, 0, buf.size)
+          if (read <= 0 || voiceMicMuted.get()) continue
+          // Noise gate
+          var peak = 0
+          var i = 0
+          while (i + 1 < read) {{
+            val lo = buf[i].toInt() and 0xFF
+            val hi = buf[i + 1].toInt()
+            val s = (hi shl 8) or lo
+            val abs = if (s < 0) -s else s
+            if (abs > peak) peak = abs
+            i += 2
+          }}
+          if (peak > 90) {{
+            val b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
+            evalJs("window.__onAndroidMicPcm && window.__onAndroidMicPcm('$b64')")
+          }}
+        }}
+      }} catch (_: Exception) {{
+      }} finally {{
+        voiceMicActive.set(false)
+        try {{ aec?.release() }} catch (_: Exception) {{}}
+        try {{ ns?.release() }} catch (_: Exception) {{}}
+        try {{ recorder?.stop() }} catch (_: Exception) {{}}
+        try {{ recorder?.release() }} catch (_: Exception) {{}}
+      }}
+    }}
+  }}
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray
+  ) {{
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == REQ_RECORD_AUDIO && pendingVoiceStart) {{
+      pendingVoiceStart = false
+      if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {{
+        startNativeAndroidMicLoop()
+      }}
+    }}
+  }}
+
+  inner class AndroidVoiceBridge {{
+    @JavascriptInterface
+    fun startMic(): Boolean {{
+      val granted = ContextCompat.checkSelfPermission(
+        this@MainActivity,
+        Manifest.permission.RECORD_AUDIO
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) {{
+        pendingVoiceStart = true
+        runOnUiThread {{
+          ActivityCompat.requestPermissions(
+            this@MainActivity,
+            arrayOf(Manifest.permission.RECORD_AUDIO),
+            REQ_RECORD_AUDIO
+          )
+        }}
+        return false
+      }}
+      startNativeAndroidMicLoop()
+      return true
+    }}
+
+    @JavascriptInterface
+    fun stopMic() {{
+      pendingVoiceStart = false
+      voiceMicActive.set(false)
+      voiceMicMuted.set(false)
+    }}
+
+    @JavascriptInterface
+    fun setMuted(muted: Boolean) {{
+      voiceMicMuted.set(muted)
     }}
   }}
 

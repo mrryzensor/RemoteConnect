@@ -34,6 +34,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         sessions: Vec<ActiveSession>,
         pending: Option<PendingRequest>,
         toast: Option<(String, Instant)>,
+        voice_active: bool,
+        voice_muted: bool,
+        chat_messages: Vec<(String, String, bool)>,
     }
 
     fn format_id(id: &str) -> String {
@@ -98,6 +101,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         new_dev_name: String,
         new_dev_id: String,
         new_dev_pin: String,
+
+        show_chat: bool,
+        chat_input: String,
     }
 
     impl NativeRemoteApp {
@@ -108,6 +114,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 sessions: vec![],
                 pending: None,
                 toast: None,
+                voice_active: false,
+                voice_muted: false,
+                chat_messages: vec![],
             }));
 
             let mut app = Self {
@@ -137,6 +146,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 new_dev_name: String::new(),
                 new_dev_id: String::new(),
                 new_dev_pin: String::new(),
+                show_chat: false,
+                chat_input: String::new(),
             };
             app.restart_agent();
             app
@@ -214,6 +225,21 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     format!("Desconectado: {} finalizó la sesión", name),
                                     Instant::now() + Duration::from_secs(4),
                                 ));
+                            }
+                            if st.sessions.is_empty() {
+                                st.voice_active = false;
+                                st.voice_muted = false;
+                            }
+                        }
+                        AgentEvent::VoiceCallState { state, muted, .. } => {
+                            st.voice_active = state == "active";
+                            st.voice_muted = muted;
+                        }
+                        AgentEvent::ChatMessage { sender, text, .. } => {
+                            st.chat_messages.push((sender, text, false));
+                            if st.chat_messages.len() > 80 {
+                                let drain_n = st.chat_messages.len() - 80;
+                                st.chat_messages.drain(..drain_n);
                             }
                         }
                         AgentEvent::Error { message } => {
@@ -489,6 +515,10 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
 
                     // Active incoming sessions
                     if !sessions.is_empty() {
+                        let (voice_active, voice_muted, chat_msgs) = {
+                            let st = self.shared.lock().unwrap();
+                            (st.voice_active, st.voice_muted, st.chat_messages.clone())
+                        };
                         ui.add_space(10.0);
                         for s in &sessions {
                             Frame::new()
@@ -510,7 +540,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
-                                                            RichText::new("Cortar").color(Color32::WHITE),
+                                                            RichText::new("✕ Desconectar").color(Color32::WHITE),
                                                         )
                                                         .fill(danger),
                                                     )
@@ -520,9 +550,91 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                         a.disconnect_session(s.session_id.clone());
                                                     }
                                                 }
+                                                if ui.button("Chat").clicked() {
+                                                    self.show_chat = !self.show_chat;
+                                                }
+                                                if voice_active {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Colgar").color(Color32::WHITE),
+                                                            )
+                                                            .fill(danger),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        if let Some(a) = &self.agent {
+                                                            a.voice_control(s.session_id.clone(), "end".into());
+                                                        }
+                                                    }
+                                                    let mic_lbl = if voice_muted { "Activar Mic" } else { "Silenciar Mic" };
+                                                    if ui.button(mic_lbl).clicked() {
+                                                        if let Some(a) = &self.agent {
+                                                            a.voice_control(
+                                                                s.session_id.clone(),
+                                                                if voice_muted { "unmute".into() } else { "mute".into() },
+                                                            );
+                                                        }
+                                                    }
+                                                } else if ui.button("Voz").clicked() {
+                                                    if let Some(a) = &self.agent {
+                                                        a.voice_control(s.session_id.clone(), "start".into());
+                                                    }
+                                                }
                                             },
                                         );
                                     });
+
+                                    if self.show_chat {
+                                        ui.add_space(6.0);
+                                        egui::ScrollArea::vertical()
+                                            .max_height(140.0)
+                                            .show(ui, |ui| {
+                                                if chat_msgs.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("Chat P2P cifrado directo")
+                                                            .size(11.0)
+                                                            .color(muted),
+                                                    );
+                                                } else {
+                                                    for (sender, text, is_self) in &chat_msgs {
+                                                        let prefix = if *is_self { "Tú" } else { sender.as_str() };
+                                                        ui.label(
+                                                            RichText::new(format!("{}: {}", prefix, text))
+                                                                .size(11.5),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        ui.horizontal(|ui| {
+                                            let resp = ui.add(
+                                                egui::TextEdit::singleline(&mut self.chat_input)
+                                                    .hint_text("Escribe un mensaje...")
+                                                    .desired_width(ui.available_width() - 62.0),
+                                            );
+                                            let send_clicked = ui.button("Enviar").clicked()
+                                                || (resp.lost_focus()
+                                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                            if send_clicked {
+                                                let txt = self.chat_input.trim().to_string();
+                                                if !txt.is_empty() {
+                                                    if let Some(a) = &self.agent {
+                                                        a.send_chat(
+                                                            s.session_id.clone(),
+                                                            self.cfg.device_name.clone(),
+                                                            txt.clone(),
+                                                        );
+                                                    }
+                                                    self.shared.lock().unwrap().chat_messages.push((
+                                                        self.cfg.device_name.clone(),
+                                                        txt,
+                                                        true,
+                                                    ));
+                                                    self.chat_input.clear();
+                                                }
+                                            }
+                                        });
+                                    }
                                 });
                         }
                     }
@@ -866,6 +978,66 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     &mut self.prefs_draft.show_host_widget,
                                     "Mostrar widget flotante al recibir conexión",
                                 );
+                                if self.prefs_draft.show_host_widget {
+                                    ui.indent("widget_prefs_indent", |ui| {
+                                        ui.add(
+                                            egui::Slider::new(
+                                                &mut self.prefs_draft.widget_border_radius,
+                                                0..=24,
+                                            )
+                                            .text("Esquinas redondeadas (px)"),
+                                        );
+                                        ui.add(
+                                            egui::Slider::new(
+                                                &mut self.prefs_draft.widget_opacity,
+                                                35..=100,
+                                            )
+                                            .text("Opacidad del widget (%)"),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label("Posición:");
+                                            egui::ComboBox::from_id_salt("widget_pos_combo")
+                                                .selected_text(
+                                                    match self.prefs_draft.widget_position.as_str() {
+                                                        "bottom_left" => "Abajo izquierda",
+                                                        "top_right" => "Arriba derecha",
+                                                        "top_left" => "Arriba izquierda",
+                                                        _ => "Abajo derecha",
+                                                    },
+                                                )
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut self.prefs_draft.widget_position,
+                                                        "bottom_right".into(),
+                                                        "Abajo derecha",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut self.prefs_draft.widget_position,
+                                                        "bottom_left".into(),
+                                                        "Abajo izquierda",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut self.prefs_draft.widget_position,
+                                                        "top_right".into(),
+                                                        "Arriba derecha",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut self.prefs_draft.widget_position,
+                                                        "top_left".into(),
+                                                        "Arriba izquierda",
+                                                    );
+                                                });
+                                        });
+                                        ui.checkbox(
+                                            &mut self.prefs_draft.widget_compact,
+                                            "Widget en modo compacto (solo iconos)",
+                                        );
+                                        ui.checkbox(
+                                            &mut self.prefs_draft.widget_show_chat_button,
+                                            "Mostrar botón de chat rápido en el widget",
+                                        );
+                                    });
+                                }
                                 ui.checkbox(&mut self.dark_mode, "Tema oscuro");
                                 ui.add_space(6.0);
                                 if !shortcut::exists() {

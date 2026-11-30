@@ -94,6 +94,8 @@ pub enum AgentEvent {
     IncomingRequest { session_id: String, viewer_name: String },
     SessionStarted { session_id: String, viewer_name: String },
     SessionEnded { session_id: String, reason: String },
+    VoiceCallState { session_id: String, state: String, muted: bool },
+    ChatMessage { session_id: String, sender: String, text: String, timestamp: u64 },
     Error { message: String },
 }
 
@@ -140,6 +142,10 @@ impl AgentHandle {
             .cmd_tx
             .send(AgentCommand::DisconnectSession { session_id });
     }
+
+    pub fn voice_control(&self, _session_id: String, _action: String) {}
+
+    pub fn send_chat(&self, _session_id: String, _sender: String, _text: String) {}
 
     pub fn update_access(
         &self,

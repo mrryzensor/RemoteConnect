@@ -250,6 +250,17 @@ pub enum SessionMessage {
     /// Direct P2P RTT measurement ping/pong over WebRTC control DataChannel.
     P2pPing { timestamp: u64 },
     P2pPong { timestamp: u64 },
+
+    /// Bidirectional P2P voice call signaling (over direct WebRTC control DataChannel).
+    /// `action`: "start" | "accept" | "end" | "mute" | "unmute"
+    VoiceCallControl { action: String },
+
+    /// Bidirectional P2P text chat message (over direct WebRTC control DataChannel).
+    ChatMessage {
+        sender: String,
+        text: String,
+        timestamp: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

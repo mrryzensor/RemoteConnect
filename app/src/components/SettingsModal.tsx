@@ -208,6 +208,121 @@ export function SettingsModal({
                       <span className="switch-slider" />
                     </span>
                   </label>
+
+                  {prefs.show_host_widget && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        padding: "10px 12px",
+                        borderRadius: 10,
+                        background: "var(--bg-subtle)",
+                        border: "1px solid var(--border)",
+                      }}
+                    >
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "var(--text-secondary)" }}>
+                        Apariencia del widget flotante
+                      </div>
+
+                      <div className="field">
+                        <label>
+                          Esquinas redondeadas ({prefs.widget_border_radius ?? 12} px)
+                        </label>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          step={1}
+                          value={prefs.widget_border_radius ?? 12}
+                          onChange={(e) =>
+                            setPrefs((p) => ({
+                              ...p,
+                              widget_border_radius: Number(e.target.value),
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label>
+                          Opacidad / transparencia ({prefs.widget_opacity ?? 92}%)
+                        </label>
+                        <input
+                          type="range"
+                          min={35}
+                          max={100}
+                          step={1}
+                          value={prefs.widget_opacity ?? 92}
+                          onChange={(e) =>
+                            setPrefs((p) => ({
+                              ...p,
+                              widget_opacity: Number(e.target.value),
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label>Posición inicial en pantalla</label>
+                        <select
+                          value={prefs.widget_position || "bottom_right"}
+                          onChange={(e) =>
+                            setPrefs((p) => ({
+                              ...p,
+                              widget_position: e.target.value as UserPreferences["widget_position"],
+                            }))
+                          }
+                        >
+                          <option value="bottom_right">Abajo a la derecha</option>
+                          <option value="bottom_left">Abajo a la izquierda</option>
+                          <option value="top_right">Arriba a la derecha</option>
+                          <option value="top_left">Arriba a la izquierda</option>
+                        </select>
+                      </div>
+
+                      <label className="toggle-row">
+                        <div>
+                          <strong>Modo compacto</strong>
+                          <div className="toggle-desc">
+                            Muestra solo iconos en el widget flotante
+                          </div>
+                        </div>
+                        <span className="switch">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(prefs.widget_compact)}
+                            onChange={(e) =>
+                              setPrefs((p) => ({ ...p, widget_compact: e.target.checked }))
+                            }
+                          />
+                          <span className="switch-slider" />
+                        </span>
+                      </label>
+
+                      <label className="toggle-row">
+                        <div>
+                          <strong>Mostrar botón de chat rápido</strong>
+                          <div className="toggle-desc">
+                            Permite abrir el chat P2P directo desde el widget
+                          </div>
+                        </div>
+                        <span className="switch">
+                          <input
+                            type="checkbox"
+                            checked={prefs.widget_show_chat_button ?? true}
+                            onChange={(e) =>
+                              setPrefs((p) => ({
+                                ...p,
+                                widget_show_chat_button: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span className="switch-slider" />
+                        </span>
+                      </label>
+                    </div>
+                  )}
                 </div>
 
                 <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>

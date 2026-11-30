@@ -1,0 +1,406 @@
+//! Native OS microphone capture and speaker playback via `cpal` (WASAPI on Windows)
+//! for bidirectional P2P voice calls — zero Tauri permission prompts, zero server relay.
+
+use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, StreamConfig};
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+/// Target sample rate for P2P voice calls (16 kHz mono i16 LE = 32 KB/s, crisp speech).
+pub const VOICE_SAMPLE_RATE: u32 = 16_000;
+
+/// Binary packet type on the P2P `media` DataChannel for bidirectional voice PCM.
+pub const PACKET_VOICE_PCM: u8 = 0x05;
+
+/// A 40ms chunk of captured microphone audio (16 kHz mono i16 LE).
+pub struct VoiceChunk {
+    pub sample_rate: u32,
+    pub channels: u8,
+    pub pcm_i16_le: Vec<u8>,
+}
+
+/// Spawns a dedicated OS thread capturing the default microphone (`default_input_device`),
+/// resampling linearly to 16 kHz mono i16 LE in ~40ms chunks until `active` becomes false.
+pub fn spawn_mic_capture(
+    active: Arc<AtomicBool>,
+    muted: Arc<AtomicBool>,
+) -> mpsc::UnboundedReceiver<VoiceChunk> {
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    std::thread::spawn(move || {
+        let host = cpal::default_host();
+        let Some(device) = host.default_input_device() else {
+            warn!("No microphone input device available for voice call");
+            return;
+        };
+
+        let Ok(supported) = device.default_input_config() else {
+            warn!("Failed to query default microphone input config");
+            return;
+        };
+
+        let in_rate = supported.sample_rate().0.max(8000);
+        let in_ch = (supported.channels() as usize).max(1);
+        let sample_format = supported.sample_format();
+        let stream_config: StreamConfig = supported.into();
+
+        info!(
+            "Starting native mic capture: {} Hz, {} ch, {:?} -> {} Hz mono",
+            in_rate, in_ch, sample_format, VOICE_SAMPLE_RATE
+        );
+
+        let err_fn = |err| warn!("Mic capture stream error: {}", err);
+
+        // Simple fractional resampler from in_rate -> VOICE_SAMPLE_RATE (16 kHz)
+        let ratio = (in_rate as f64) / (VOICE_SAMPLE_RATE as f64);
+        let target_samples = ((VOICE_SAMPLE_RATE as usize) * 40) / 1000; // 640 samples = 40ms
+        let mut accum: Vec<u8> = Vec::with_capacity(target_samples * 2);
+        let mut phase: f64 = 0.0;
+        let mut max_abs: i32 = 0;
+
+        let push_mono = move |mono_samples: &[f32],
+                         accum: &mut Vec<u8>,
+                         phase: &mut f64,
+                         max_abs: &mut i32,
+                         is_muted: bool,
+                         tx_c: &mpsc::UnboundedSender<VoiceChunk>| {
+            if is_muted {
+                accum.clear();
+                *max_abs = 0;
+                return;
+            }
+            let len = mono_samples.len();
+            if len == 0 {
+                return;
+            }
+            let mut idx = *phase;
+            while (idx as usize) < len {
+                let i0 = idx as usize;
+                let i1 = (i0 + 1).min(len - 1);
+                let frac = (idx - (i0 as f64)) as f32;
+                let s = mono_samples[i0] + (mono_samples[i1] - mono_samples[i0]) * frac;
+                let sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                let a = (sample as i32).abs();
+                if a > *max_abs {
+                    *max_abs = a;
+                }
+                accum.extend_from_slice(&sample.to_le_bytes());
+                idx += ratio;
+
+                if accum.len() >= target_samples * 2 {
+                    let payload = std::mem::take(accum);
+                    let peak = *max_abs;
+                    *max_abs = 0;
+                    // Gentle voice noise gate so background hiss doesn't waste bandwidth
+                    if peak > 90 {
+                        let _ = tx_c.send(VoiceChunk {
+                            sample_rate: VOICE_SAMPLE_RATE,
+                            channels: 1,
+                            pcm_i16_le: payload,
+                        });
+                    }
+                }
+            }
+            *phase = idx - (len as f64);
+        };
+
+        let muted_c = muted.clone();
+        let stream_res = match sample_format {
+            SampleFormat::F32 => {
+                let tx_c = tx.clone();
+                let mut mono_buf: Vec<f32> = Vec::with_capacity(2048);
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[f32], _| {
+                        let is_muted = muted_c.load(Ordering::Relaxed);
+                        mono_buf.clear();
+                        let frames = data.len() / in_ch;
+                        for f in 0..frames {
+                            let mut sum = 0.0f32;
+                            for c in 0..in_ch {
+                                sum += data[f * in_ch + c];
+                            }
+                            mono_buf.push(sum / (in_ch as f32));
+                        }
+                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::I16 => {
+                let tx_c = tx.clone();
+                let mut mono_buf: Vec<f32> = Vec::with_capacity(2048);
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[i16], _| {
+                        let is_muted = muted_c.load(Ordering::Relaxed);
+                        mono_buf.clear();
+                        let frames = data.len() / in_ch;
+                        for f in 0..frames {
+                            let mut sum = 0.0f32;
+                            for c in 0..in_ch {
+                                sum += (data[f * in_ch + c] as f32) / 32768.0;
+                            }
+                            mono_buf.push(sum / (in_ch as f32));
+                        }
+                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            SampleFormat::U16 => {
+                let tx_c = tx.clone();
+                let mut mono_buf: Vec<f32> = Vec::with_capacity(2048);
+                device.build_input_stream(
+                    &stream_config,
+                    move |data: &[u16], _| {
+                        let is_muted = muted_c.load(Ordering::Relaxed);
+                        mono_buf.clear();
+                        let frames = data.len() / in_ch;
+                        for f in 0..frames {
+                            let mut sum = 0.0f32;
+                            for c in 0..in_ch {
+                                sum += ((data[f * in_ch + c] as f32) - 32768.0) / 32768.0;
+                            }
+                            mono_buf.push(sum / (in_ch as f32));
+                        }
+                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            other => {
+                warn!("Unsupported mic sample format: {:?}", other);
+                return;
+            }
+        };
+
+        let Ok(stream) = stream_res else {
+            warn!("Failed to build native mic capture stream");
+            return;
+        };
+
+        if let Err(e) = stream.play() {
+            warn!("Failed to start mic capture stream: {}", e);
+            return;
+        }
+
+        while active.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+
+        drop(stream);
+        info!("Native mic capture stopped");
+    });
+
+    rx
+}
+
+/// Thread-safe handle to play incoming voice PCM packets directly through the OS default speakers.
+#[derive(Clone)]
+pub struct VoicePlayer {
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    out_rate: Arc<Mutex<u32>>,
+}
+
+impl VoicePlayer {
+    /// Spawns the native `cpal` speaker playback thread until `active` becomes false.
+    pub fn spawn(active: Arc<AtomicBool>) -> Self {
+        let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::with_capacity(16_384)));
+        let out_rate: Arc<Mutex<u32>> = Arc::new(Mutex::new(48_000));
+        let queue_c = queue.clone();
+        let out_rate_c = out_rate.clone();
+
+        std::thread::spawn(move || {
+            let host = cpal::default_host();
+            let Some(device) = host.default_output_device() else {
+                warn!("No output speaker device available for voice playback");
+                return;
+            };
+            let Ok(supported) = device.default_output_config() else {
+                warn!("Failed to query default speaker output config");
+                return;
+            };
+
+            let dev_rate = supported.sample_rate().0.max(8000);
+            let dev_ch = (supported.channels() as usize).max(1);
+            let sample_format = supported.sample_format();
+            let stream_config: StreamConfig = supported.into();
+            if let Ok(mut r) = out_rate_c.lock() {
+                *r = dev_rate;
+            }
+
+            info!(
+                "Starting native voice speaker playback: {} Hz, {} ch, {:?}",
+                dev_rate, dev_ch, sample_format
+            );
+
+            let err_fn = |err| warn!("Voice speaker playback error: {}", err);
+
+            let stream_res = match sample_format {
+                SampleFormat::F32 => {
+                    let q = queue_c.clone();
+                    device.build_output_stream(
+                        &stream_config,
+                        move |data: &mut [f32], _| {
+                            let mut guard = match q.lock() {
+                                Ok(g) => g,
+                                Err(_) => {
+                                    data.fill(0.0);
+                                    return;
+                                }
+                            };
+                            let frames = data.len() / dev_ch;
+                            for f in 0..frames {
+                                let s = guard.pop_front().unwrap_or(0.0);
+                                for c in 0..dev_ch {
+                                    data[f * dev_ch + c] = s;
+                                }
+                            }
+                        },
+                        err_fn,
+                        None,
+                    )
+                }
+                SampleFormat::I16 => {
+                    let q = queue_c.clone();
+                    device.build_output_stream(
+                        &stream_config,
+                        move |data: &mut [i16], _| {
+                            let mut guard = match q.lock() {
+                                Ok(g) => g,
+                                Err(_) => {
+                                    data.fill(0);
+                                    return;
+                                }
+                            };
+                            let frames = data.len() / dev_ch;
+                            for f in 0..frames {
+                                let s = (guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) as i16;
+                                for c in 0..dev_ch {
+                                    data[f * dev_ch + c] = s;
+                                }
+                            }
+                        },
+                        err_fn,
+                        None,
+                    )
+                }
+                SampleFormat::U16 => {
+                    let q = queue_c.clone();
+                    device.build_output_stream(
+                        &stream_config,
+                        move |data: &mut [u16], _| {
+                            let mut guard = match q.lock() {
+                                Ok(g) => g,
+                                Err(_) => {
+                                    data.fill(32768);
+                                    return;
+                                }
+                            };
+                            let frames = data.len() / dev_ch;
+                            for f in 0..frames {
+                                let s = ((guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) + 32768.0) as u16;
+                                for c in 0..dev_ch {
+                                    data[f * dev_ch + c] = s;
+                                }
+                            }
+                        },
+                        err_fn,
+                        None,
+                    )
+                }
+                other => {
+                    warn!("Unsupported speaker sample format: {:?}", other);
+                    return;
+                }
+            };
+
+            let Ok(stream) = stream_res else {
+                warn!("Failed to build native voice speaker stream");
+                return;
+            };
+            if let Err(e) = stream.play() {
+                warn!("Failed to start voice speaker stream: {}", e);
+                return;
+            }
+
+            while active.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            drop(stream);
+            info!("Native voice speaker playback stopped");
+        });
+
+        Self { queue, out_rate }
+    }
+
+    /// Push incoming mono/stereo i16 LE PCM from P2P into the playback ring buffer,
+    /// linearly resampling from `src_rate` to the output device's native sample rate.
+    pub fn push_pcm(&self, src_rate: u32, channels: u8, pcm_i16_le: &[u8]) {
+        if src_rate == 0 || pcm_i16_le.len() < 2 {
+            return;
+        }
+        let ch = (channels as usize).max(1);
+        let sample_count = pcm_i16_le.len() / 2;
+        let frames = sample_count / ch;
+        if frames == 0 {
+            return;
+        }
+
+        let mut mono = Vec::with_capacity(frames);
+        for f in 0..frames {
+            let mut sum = 0.0f32;
+            for c in 0..ch {
+                let off = (f * ch + c) * 2;
+                let s = i16::from_le_bytes([pcm_i16_le[off], pcm_i16_le[off + 1]]);
+                sum += (s as f32) / 32768.0;
+            }
+            mono.push(sum / (ch as f32));
+        }
+
+        let dst_rate = self.out_rate.lock().map(|r| *r).unwrap_or(48_000);
+        let out_frames = ((frames as f64) * (dst_rate as f64) / (src_rate as f64)).round() as usize;
+        if out_frames == 0 {
+            return;
+        }
+
+        if let Ok(mut q) = self.queue.lock() {
+            // Cap buffer to ~220ms to guarantee low latency and prevent drift
+            let max_buffered = ((dst_rate as usize) * 220) / 1000;
+            if q.len() > max_buffered {
+                let drop_n = q.len() - max_buffered / 2;
+                q.drain(..drop_n);
+            }
+            let step = (frames as f64) / (out_frames as f64);
+            for i in 0..out_frames {
+                let pos = (i as f64) * step;
+                let i0 = (pos as usize).min(frames - 1);
+                let i1 = (i0 + 1).min(frames - 1);
+                let frac = (pos - (i0 as f64)) as f32;
+                let s = mono[i0] + (mono[i1] - mono[i0]) * frac;
+                q.push_back(s);
+            }
+        }
+    }
+}
+
+/// Build a binary `PACKET_VOICE_PCM` frame: `[0x04, sample_rate_u32_be, channels_u8, pcm_i16_le...]`.
+pub fn encode_voice_packet(sample_rate: u32, channels: u8, pcm_i16_le: &[u8]) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(6 + pcm_i16_le.len());
+    pkt.push(PACKET_VOICE_PCM);
+    pkt.extend_from_slice(&sample_rate.to_be_bytes());
+    pkt.push(channels);
+    pkt.extend_from_slice(pcm_i16_le);
+    pkt
+}

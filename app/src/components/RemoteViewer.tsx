@@ -11,11 +11,16 @@ import {
   Keyboard,
   Lock,
   Maximize,
+  MessageSquare,
+  Mic,
+  MicOff,
   Minimize2,
   Monitor,
   Moon,
   MousePointer2,
+  Phone,
   PhoneOff,
+  Send,
   Sliders,
   Square,
   Sun,
@@ -25,12 +30,20 @@ import {
   Zap,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauriEnv, saveRecordingFile } from "../lib/tauriBridge";
-import { bytesToBase64 } from "../lib/crypto";
+import {
+  isTauriEnv,
+  onViewerMicPcm,
+  saveRecordingFile,
+  setViewerMicMuted,
+  startViewerMic,
+  stopViewerMic,
+} from "../lib/tauriBridge";
+import { base64ToBytes, bytesToBase64 } from "../lib/crypto";
 import {
   DEFAULT_PERMISSIONS,
   DEFAULT_PREFERENCES,
   formatBytes,
+  type ChatMessageItem,
   type ClipboardFileInfo,
   type DisplayInfo,
   type FileEntry,
@@ -51,12 +64,22 @@ interface AndroidHostUiBridge {
   setImmersiveMode?: (enabled: boolean) => void;
 }
 
+interface AndroidVoiceBridge {
+  startMic: () => boolean;
+  stopMic: () => void;
+  setMuted: (muted: boolean) => void;
+}
+
 function getAndroidRecorder(): AndroidRecorderBridge | undefined {
   return (window as unknown as { AndroidRecorder?: AndroidRecorderBridge }).AndroidRecorder;
 }
 
 function getAndroidHostUi(): AndroidHostUiBridge | undefined {
   return (window as unknown as { AndroidHost?: AndroidHostUiBridge }).AndroidHost;
+}
+
+function getAndroidVoice(): AndroidVoiceBridge | undefined {
+  return (window as unknown as { AndroidVoice?: AndroidVoiceBridge }).AndroidVoice;
 }
 
 interface Props {
@@ -195,6 +218,20 @@ export function RemoteViewer({
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [transportMode, setTransportMode] = useState<"p2p" | "connecting">("connecting");
   const [audioMuted, setAudioMuted] = useState(effectivePrefs.mute_audio_on_connect);
+  const audioMutedRef = useRef(effectivePrefs.mute_audio_on_connect);
+  const [voiceCallActive, setVoiceCallActive] = useState(false);
+  const [voiceMicMuted, setVoiceMicMuted] = useState(false);
+  const [voiceCallSeconds, setVoiceCallSeconds] = useState(0);
+  const wasAudioMutedBeforeCallRef = useRef(false);
+  const voiceCallActiveRef = useRef(false);
+
+  // Optional P2P chat drawer state
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [unreadChat, setUnreadChat] = useState(0);
+  const chatOpenRef = useRef(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const autoLandscapeFsRef = useRef(false);
@@ -352,6 +389,28 @@ export function RemoteViewer({
         flashToast(message);
         window.setTimeout(() => setFileStatus(null), 5000);
       },
+      onVoiceCallControl: (action) => {
+        if (action === "start" || action === "accept") {
+          void beginViewerVoiceCall(false);
+        } else if (action === "end") {
+          endViewerVoiceCall(false);
+        }
+      },
+      onChatMessage: (msg) => {
+        setChatMessages((prev) => [
+          ...prev.slice(-80),
+          {
+            id: `${msg.timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+            sender: msg.sender,
+            text: msg.text,
+            timestamp: msg.timestamp,
+            isSelf: false,
+          },
+        ]);
+        if (!chatOpenRef.current) {
+          setUnreadChat((n) => n + 1);
+        }
+      },
     });
 
     clientRef.current = client;
@@ -425,6 +484,133 @@ export function RemoteViewer({
       getAndroidHostUi()?.setImmersiveMode?.(false);
     };
   }, [isFullscreen]);
+
+  // Keep refs in sync + voice call timer + native mic PCM listeners (Desktop cpal & Android AudioRecord)
+  useEffect(() => {
+    audioMutedRef.current = audioMuted;
+  }, [audioMuted]);
+
+  useEffect(() => {
+    chatOpenRef.current = chatOpen;
+    if (chatOpen) setUnreadChat(0);
+  }, [chatOpen]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [chatMessages, chatOpen]);
+
+  useEffect(() => {
+    if (!voiceCallActive) {
+      setVoiceCallSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setVoiceCallSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [voiceCallActive]);
+
+  useEffect(() => {
+    let unlistenMic: (() => void) | undefined;
+    void onViewerMicPcm((chunk) => {
+      if (!voiceCallActiveRef.current) return;
+      clientRef.current?.sendVoicePcm(
+        chunk.sample_rate,
+        chunk.channels,
+        base64ToBytes(chunk.pcm_b64)
+      );
+    }).then((fn) => {
+      unlistenMic = fn;
+    });
+
+    const w = window as unknown as {
+      __onAndroidMicPcm?: (b64: string) => void;
+    };
+    w.__onAndroidMicPcm = (b64: string) => {
+      if (!voiceCallActiveRef.current) return;
+      clientRef.current?.sendVoicePcm(16000, 1, base64ToBytes(b64));
+    };
+
+    return () => {
+      unlistenMic?.();
+      delete w.__onAndroidMicPcm;
+      if (voiceCallActiveRef.current) {
+        voiceCallActiveRef.current = false;
+        void stopViewerMic();
+        getAndroidVoice()?.stopMic();
+      }
+    };
+  }, []);
+
+  const beginViewerVoiceCall = async (notifyRemote: boolean) => {
+    if (voiceCallActiveRef.current) return;
+    voiceCallActiveRef.current = true;
+    setVoiceCallActive(true);
+    setVoiceMicMuted(false);
+
+    // Anti-echo: automatically mute remote PC system audio while in voice call
+    wasAudioMutedBeforeCallRef.current = audioMutedRef.current;
+    if (!audioMutedRef.current) {
+      setAudioMuted(true);
+      clientRef.current?.setAudioMuted(true);
+    }
+
+    const androidVoice = getAndroidVoice();
+    if (androidVoice) {
+      androidVoice.startMic();
+    } else if (isTauriEnv()) {
+      await startViewerMic();
+    }
+
+    if (notifyRemote) {
+      clientRef.current?.sendVoiceControl("start");
+    }
+    flashToast("Llamada P2P activa — audio del equipo silenciado (anti-eco)");
+  };
+
+  const endViewerVoiceCall = (notifyRemote: boolean) => {
+    if (!voiceCallActiveRef.current) return;
+    voiceCallActiveRef.current = false;
+    setVoiceCallActive(false);
+    setVoiceMicMuted(false);
+
+    getAndroidVoice()?.stopMic();
+    void stopViewerMic();
+
+    // Restore remote PC system audio state to what it was before the call
+    const prevMuted = wasAudioMutedBeforeCallRef.current;
+    setAudioMuted(prevMuted);
+    clientRef.current?.setAudioMuted(prevMuted);
+
+    if (notifyRemote) {
+      clientRef.current?.sendVoiceControl("end");
+    }
+    flashToast("Llamada de voz finalizada");
+  };
+
+  const toggleViewerVoiceMic = () => {
+    const nextMuted = !voiceMicMuted;
+    setVoiceMicMuted(nextMuted);
+    getAndroidVoice()?.setMuted(nextMuted);
+    void setViewerMicMuted(nextMuted);
+  };
+
+  const handleSendViewerChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = chatInput.trim();
+    if (!text) return;
+    const now = Date.now();
+    clientRef.current?.sendChatMessage(viewerName, text);
+    setChatMessages((prev) => [
+      ...prev.slice(-80),
+      {
+        id: `${now}-self`,
+        sender: viewerName,
+        text,
+        timestamp: now,
+        isSelf: true,
+      },
+    ]);
+    setChatInput("");
+  };
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -1330,6 +1516,33 @@ export function RemoteViewer({
             <ChevronDown size={12} />
             Menú
           </button>
+          {voiceCallActive && (
+            <>
+              <button
+                type="button"
+                className={`fullscreen-handle-pill ${voiceMicMuted ? "" : "active"}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleViewerVoiceMic();
+                }}
+              >
+                {voiceMicMuted ? <MicOff size={11} /> : <Mic size={11} />}
+                {formatRecTime(voiceCallSeconds)}
+              </button>
+              <button
+                type="button"
+                className="fullscreen-handle-pill active"
+                style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  endViewerVoiceCall(true);
+                }}
+              >
+                <PhoneOff size={11} />
+                Colgar
+              </button>
+            </>
+          )}
           {isRecording && (
             <button
               type="button"
@@ -1527,6 +1740,49 @@ export function RemoteViewer({
             </button>
           )}
 
+          {voiceCallActive ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <button
+                className={`btn btn-sm ${voiceMicMuted ? "btn-secondary" : "btn-primary"}`}
+                onClick={toggleViewerVoiceMic}
+                title={voiceMicMuted ? "Activar micrófono" : "Silenciar micrófono"}
+              >
+                {voiceMicMuted ? <MicOff size={14} /> : <Mic size={14} />}
+                {formatRecTime(voiceCallSeconds)}
+              </button>
+              <button
+                className="btn btn-danger btn-sm"
+                onClick={() => endViewerVoiceCall(true)}
+                title="Colgar llamada de voz"
+              >
+                <PhoneOff size={14} />
+                Colgar
+              </button>
+            </div>
+          ) : (
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => void beginViewerVoiceCall(true)}
+              title="Iniciar llamada de voz P2P nativa (silencia audio remoto para evitar eco)"
+            >
+              <Phone size={14} color="var(--success)" />
+              Voz
+            </button>
+          )}
+
+          <button
+            className={`btn btn-sm ${chatOpen ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => setChatOpen((v) => !v)}
+            title="Chat rápido cifrado P2P"
+            style={{ position: "relative" }}
+          >
+            <MessageSquare size={14} />
+            Chat
+            {unreadChat > 0 && (
+              <span className="viewer-chat-badge">{unreadChat}</span>
+            )}
+          </button>
+
           <button
             className={`btn btn-sm ${isRecording ? "btn-danger" : "btn-secondary"}`}
             onClick={toggleRecording}
@@ -1605,7 +1861,7 @@ export function RemoteViewer({
               onExit(`Desconectado de ${hostName}`);
             }}
           >
-            <PhoneOff size={14} />
+            <X size={14} />
             Desconectar
           </button>
 
@@ -2015,6 +2271,54 @@ export function RemoteViewer({
               )
             )}
           </div>
+        </div>
+      )}
+
+      {chatOpen && (
+        <div className="viewer-chat-drawer">
+          <div className="viewer-chat-header">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <MessageSquare size={14} />
+              Chat P2P con {hostName}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setChatOpen(false)}
+              title="Cerrar chat"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="viewer-chat-list">
+            {chatMessages.length === 0 ? (
+              <div className="viewer-chat-empty">
+                Mensajes cifrados E2E directos (nunca pasan por el servidor)
+              </div>
+            ) : (
+              chatMessages.map((m) => (
+                <div
+                  key={m.id}
+                  className={`viewer-chat-msg ${m.isSelf ? "self" : "remote"}`}
+                >
+                  <div className="viewer-chat-sender">{m.sender}</div>
+                  <div>{m.text}</div>
+                </div>
+              ))
+            )}
+            <div ref={chatEndRef} />
+          </div>
+          <form className="viewer-chat-form" onSubmit={handleSendViewerChat}>
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Escribe un mensaje..."
+            />
+            <button type="submit" className="btn btn-primary btn-sm" title="Enviar">
+              <Send size={13} />
+            </button>
+          </form>
         </div>
       )}
 

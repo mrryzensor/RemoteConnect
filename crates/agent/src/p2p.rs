@@ -50,20 +50,23 @@ pub struct P2pManager {
     control_dc_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
     on_control_msg: Arc<dyn Fn(SessionMessage) + Send + Sync>,
     on_media_ready: Arc<dyn Fn() + Send + Sync>,
+    on_media_msg: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
 }
 
 impl P2pManager {
     /// Create a P2P manager for a host session.
-    pub fn spawn<F, G>(
+    pub fn spawn<F, G, H>(
         session_id: String,
         e2e: Arc<E2eSession>,
         ws_out_tx: mpsc::UnboundedSender<WsMessage>,
         on_control_msg: F,
         on_media_ready: G,
+        on_media_msg: H,
     ) -> Arc<Self>
     where
         F: Fn(SessionMessage) + Send + Sync + 'static,
         G: Fn() + Send + Sync + 'static,
+        H: Fn(Vec<u8>) + Send + Sync + 'static,
     {
         let (media_tx, mut media_rx) = mpsc::channel::<Vec<u8>>(2);
         let media_dc_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
@@ -94,7 +97,7 @@ impl P2pManager {
                     };
 
                     // Strict SCTP backpressure: never let SCTP queue build multi-second latency!
-                    let is_audio = raw_packet.first().copied() == Some(0x02);
+                    let is_audio = matches!(raw_packet.first().copied(), Some(0x02 | 0x05));
                     let mut buffered = dc.buffered_amount().await;
                     if is_audio && buffered > P2P_RESUME_BUFFERED_BYTES {
                         // Drop audio chunk under congestion so video & mouse stay ultra-responsive
@@ -177,6 +180,7 @@ impl P2pManager {
             control_dc_slot,
             on_control_msg: Arc::new(on_control_msg),
             on_media_ready: Arc::new(on_media_ready),
+            on_media_msg: Arc::new(on_media_msg),
         })
     }
     #[inline]
@@ -334,6 +338,7 @@ impl P2pManager {
             let control_slot = self.control_dc_slot.clone();
             let on_control = self.on_control_msg.clone();
             let on_media_ready = self.on_media_ready.clone();
+            let on_media_msg = self.on_media_msg.clone();
             let sid = self.session_id.clone();
 
             pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
@@ -344,6 +349,7 @@ impl P2pManager {
                 let control_slot = control_slot.clone();
                 let on_control = on_control.clone();
                 let on_media_ready = on_media_ready.clone();
+                let on_media_msg = on_media_msg.clone();
                 let sid = sid.clone();
 
                 Box::pin(async move {
@@ -389,6 +395,15 @@ impl P2pManager {
                                 media_ready_close.store(false, Ordering::Release);
                                 *media_slot_close.lock().await = None;
                             })
+                        }));
+
+                        // Full-duplex media DataChannel: receive incoming voice PCM from viewer
+                        let on_media_rx = on_media_msg.clone();
+                        dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                            if !msg.is_string && !msg.data.is_empty() {
+                                on_media_rx(msg.data.to_vec());
+                            }
+                            Box::pin(async {})
                         }));
                     } else if label == "control" {
                         let dc_open = dc.clone();

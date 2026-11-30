@@ -1000,7 +1000,8 @@ function MainApp() {
                   className="btn btn-danger btn-sm"
                   onClick={() => disconnectHostSession(s.session_id)}
                 >
-                  Cortar
+                  <X size={12} />
+                  Desconectar
                 </button>
               </div>
             ))}

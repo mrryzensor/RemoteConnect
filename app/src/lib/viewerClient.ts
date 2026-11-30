@@ -10,6 +10,7 @@ import { base64ToBytes, bytesToBase64, E2eKeyPair, E2eSession } from "./crypto";
 const PACKET_VIDEO_JPEG = 0x01;
 const PACKET_AUDIO_PCM16 = 0x02;
 const PACKET_VIDEO_H264 = 0x04;
+const PACKET_VOICE_PCM = 0x05;
 
 export interface ViewerCallbacks {
   onStatus: (
@@ -37,6 +38,8 @@ export interface ViewerCallbacks {
   }) => void;
   onFileDownloadComplete: (fileName: string, blob: Blob) => void;
   onFileStatus: (ok: boolean, message: string) => void;
+  onVoiceCallControl?: (action: string) => void;
+  onChatMessage?: (msg: { sender: string; text: string; timestamp: number }) => void;
 }
 
 interface PendingDownload {
@@ -96,6 +99,10 @@ export class RemoteViewerClient {
   private audioRecordDest: MediaStreamAudioDestinationNode | null = null;
   private nextAudioTime = 0;
   private audioMuted = false;
+
+  // Dedicated low-latency playback for bidirectional P2P voice calls (unaffected by anti-echo system mute)
+  private voiceAudioCtx: AudioContext | null = null;
+  private nextVoiceTime = 0;
 
   constructor(private readonly cb: ViewerCallbacks) {}
 
@@ -755,7 +762,48 @@ export class RemoteViewerClient {
     } else if (packetType === PACKET_AUDIO_PCM16) {
       if (this.audioMuted || plain.length <= 7) return;
       this.playAudioPacket(plain.subarray(1));
+    } else if (packetType === PACKET_VOICE_PCM) {
+      if (plain.length <= 6) return;
+      this.playVoicePacket(plain.subarray(1));
     }
+  }
+
+  private playVoicePacket(payload: Uint8Array) {
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const sampleRate = view.getUint32(0, false);
+    const channels = Math.max(1, Math.min(2, view.getUint8(4)));
+    const pcmBytes = payload.subarray(5);
+    const totalSamples = Math.floor(pcmBytes.byteLength / 2);
+    const frameCount = Math.floor(totalSamples / channels);
+    if (frameCount <= 0 || sampleRate < 8000 || sampleRate > 96000) return;
+
+    if (!this.voiceAudioCtx) {
+      this.voiceAudioCtx = new AudioContext({ sampleRate });
+      this.nextVoiceTime = this.voiceAudioCtx.currentTime + 0.04;
+    }
+    if (this.voiceAudioCtx.state === "suspended") {
+      this.voiceAudioCtx.resume().catch(() => {});
+    }
+
+    const audioBuffer = this.voiceAudioCtx.createBuffer(channels, frameCount, sampleRate);
+    const pcmView = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+    for (let ch = 0; ch < channels; ch++) {
+      const channelData = audioBuffer.getChannelData(ch);
+      for (let i = 0; i < frameCount; i++) {
+        const sampleIdx = (i * channels + ch) * 2;
+        channelData[i] = pcmView.getInt16(sampleIdx, true) / 32768;
+      }
+    }
+
+    const src = this.voiceAudioCtx.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(this.voiceAudioCtx.destination);
+    const now = this.voiceAudioCtx.currentTime;
+    if (this.nextVoiceTime < now || this.nextVoiceTime > now + 0.25) {
+      this.nextVoiceTime = now + 0.03;
+    }
+    src.start(this.nextVoiceTime);
+    this.nextVoiceTime += audioBuffer.duration;
   }
 
   private playAudioPacket(payload: Uint8Array) {
@@ -903,6 +951,23 @@ export class RemoteViewerClient {
         }
         break;
       }
+
+      case "voice_call_control": {
+        const action = String(msg.action || "");
+        if (action) {
+          this.cb.onVoiceCallControl?.(action);
+        }
+        break;
+      }
+
+      case "chat_message": {
+        this.cb.onChatMessage?.({
+          sender: String(msg.sender || "Remoto"),
+          text: String(msg.text || ""),
+          timestamp: Number(msg.timestamp || Date.now()),
+        });
+        break;
+      }
     }
   }
 
@@ -945,6 +1010,37 @@ export class RemoteViewerClient {
 
   requestKeyframe() {
     void this.sendEncrypted({ kind: "request_keyframe" });
+  }
+
+  sendVoiceControl(action: "start" | "accept" | "end" | "mute" | "unmute") {
+    void this.sendEncrypted({ kind: "voice_call_control", action });
+  }
+
+  sendChatMessage(sender: string, text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    void this.sendEncrypted({
+      kind: "chat_message",
+      sender,
+      text: clean,
+      timestamp: Date.now(),
+    });
+  }
+
+  sendVoicePcm(sampleRate: number, channels: number, pcmBytes: Uint8Array) {
+    if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
+    if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
+    const pkt = new Uint8Array(6 + pcmBytes.byteLength);
+    pkt[0] = PACKET_VOICE_PCM;
+    const view = new DataView(pkt.buffer);
+    view.setUint32(1, sampleRate, false);
+    pkt[5] = Math.max(1, Math.min(2, channels));
+    pkt.set(pcmBytes, 6);
+    try {
+      this.rtcMediaDc.send(pkt.buffer);
+    } catch {
+      // ignore transient channel error
+    }
   }
 
   sendMouseMove(x: number, y: number) {

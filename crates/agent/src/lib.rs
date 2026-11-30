@@ -6,6 +6,7 @@ mod win_gdi;
 pub mod files;
 pub mod input;
 pub mod p2p;
+pub mod voice;
 
 use std::collections::HashMap;
 use std::sync::{
@@ -33,6 +34,7 @@ use crate::clipboard::{
 use crate::files::{list_directory, prepare_file_download, UploadManager};
 use crate::input::InputController;
 use crate::p2p::P2pManager;
+use crate::voice::{encode_voice_packet, spawn_mic_capture, VoicePlayer, PACKET_VOICE_PCM};
 
 pub const PACKET_AUDIO_PCM16: u8 = 0x02;
 pub const PACKET_VIDEO_H264: u8 = 0x04;
@@ -89,6 +91,8 @@ pub enum AgentEvent {
     IncomingRequest { session_id: String, viewer_name: String },
     SessionStarted { session_id: String, viewer_name: String },
     SessionEnded { session_id: String, reason: String },
+    VoiceCallState { session_id: String, state: String, muted: bool },
+    ChatMessage { session_id: String, sender: String, text: String, timestamp: u64 },
     Error { message: String },
 }
 
@@ -100,6 +104,15 @@ enum AgentCommand {
     },
     DisconnectSession {
         session_id: String,
+    },
+    VoiceControl {
+        session_id: String,
+        action: String,
+    },
+    SendChat {
+        session_id: String,
+        sender: String,
+        text: String,
     },
     UpdateAccess {
         pin: String,
@@ -134,6 +147,18 @@ impl AgentHandle {
         let _ = self
             .cmd_tx
             .send(AgentCommand::DisconnectSession { session_id });
+    }
+
+    pub fn voice_control(&self, session_id: String, action: String) {
+        let _ = self
+            .cmd_tx
+            .send(AgentCommand::VoiceControl { session_id, action });
+    }
+
+    pub fn send_chat(&self, session_id: String, sender: String, text: String) {
+        let _ = self
+            .cmd_tx
+            .send(AgentCommand::SendChat { session_id, sender, text });
     }
 
     pub fn update_access(
@@ -234,6 +259,9 @@ struct StreamSettings {
     show_cursor: AtomicBool,
     force_keyframe: AtomicBool,
     active: Arc<AtomicBool>,
+    voice_active: Arc<AtomicBool>,
+    voice_muted: Arc<AtomicBool>,
+    voice_player: Arc<Mutex<Option<VoicePlayer>>>,
     cached_bounds: Mutex<DisplayBounds>,
     capture_thread: Mutex<Option<std::thread::Thread>>,
 }
@@ -249,6 +277,9 @@ impl StreamSettings {
             show_cursor: AtomicBool::new(true),
             force_keyframe: AtomicBool::new(true),
             active: Arc::new(AtomicBool::new(true)),
+            voice_active: Arc::new(AtomicBool::new(false)),
+            voice_muted: Arc::new(AtomicBool::new(false)),
+            voice_player: Arc::new(Mutex::new(None)),
             cached_bounds: Mutex::new(initial_bounds),
             capture_thread: Mutex::new(None),
         }
@@ -429,7 +460,7 @@ async fn handle_connection(
         tokio::select! {
             Some((sid, smsg)) = p2p_in_rx.recv() => {
                 if let Some(sess) = sessions.get(&sid) {
-                    handle_session_message(&sid, smsg, sess, &input_tx, &out_tx);
+                    handle_session_message(&sid, smsg, sess, &input_tx, &out_tx, event_tx);
                 }
             }
 
@@ -484,6 +515,10 @@ async fn handle_connection(
                     Some(AgentCommand::DisconnectSession { session_id }) => {
                         if let Some(mut s) = sessions.remove(&session_id) {
                             s.settings.active.store(false, Ordering::Relaxed);
+                            s.settings.voice_active.store(false, Ordering::Relaxed);
+                            if let Ok(mut vp) = s.settings.voice_player.lock() {
+                                *vp = None;
+                            }
                             s.p2p.close();
                             if let Some(tx) = s.stop_tx.take() { let _ = tx.send(()); }
                         }
@@ -495,6 +530,75 @@ async fn handle_connection(
                             session_id,
                             reason: "Ended by host".into(),
                         });
+                    }
+                    Some(AgentCommand::VoiceControl { session_id, action }) => {
+                        if let Some(sess) = sessions.get(&session_id) {
+                            match action.as_str() {
+                                "start" | "accept" => {
+                                    activate_host_voice(sess);
+                                    let muted = sess.settings.voice_muted.load(Ordering::Relaxed);
+                                    sess.p2p.send_control_if_ready(&SessionMessage::VoiceCallControl {
+                                        action: "start".into(),
+                                    });
+                                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                                        session_id,
+                                        state: "active".into(),
+                                        muted,
+                                    });
+                                }
+                                "end" => {
+                                    deactivate_host_voice(sess);
+                                    sess.p2p.send_control_if_ready(&SessionMessage::VoiceCallControl {
+                                        action: "end".into(),
+                                    });
+                                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                                        session_id,
+                                        state: "idle".into(),
+                                        muted: false,
+                                    });
+                                }
+                                "mute" => {
+                                    sess.settings.voice_muted.store(true, Ordering::Relaxed);
+                                    let state_str = if sess.settings.voice_active.load(Ordering::Relaxed) {
+                                        "active"
+                                    } else {
+                                        "idle"
+                                    };
+                                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                                        session_id,
+                                        state: state_str.into(),
+                                        muted: true,
+                                    });
+                                }
+                                "unmute" => {
+                                    sess.settings.voice_muted.store(false, Ordering::Relaxed);
+                                    let state_str = if sess.settings.voice_active.load(Ordering::Relaxed) {
+                                        "active"
+                                    } else {
+                                        "idle"
+                                    };
+                                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                                        session_id,
+                                        state: state_str.into(),
+                                        muted: false,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(AgentCommand::SendChat { session_id, sender, text }) => {
+                        if let Some(sess) = sessions.get(&session_id) {
+                            let clean = text.trim().to_string();
+                            if !clean.is_empty() {
+                                let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+                                sess.p2p.send_control_if_ready(&SessionMessage::ChatMessage {
+                                    sender,
+                                    text: clean,
+                                    timestamp,
+                                });
+                            }
+                        }
                     }
                     Some(AgentCommand::RespondApproval { session_id, accepted, permissions }) => {
                         if let Some(req) = pending.remove(&session_id) {
@@ -621,6 +725,7 @@ async fn handle_connection(
                                                 sess,
                                                 &input_tx,
                                                 &out_tx,
+                                                event_tx,
                                             );
                                         }
                                     }
@@ -631,6 +736,10 @@ async fn handle_connection(
                         SignalMessage::Disconnect { session_id, reason } => {
                             if let Some(mut s) = sessions.remove(&session_id) {
                                 s.settings.active.store(false, Ordering::Relaxed);
+                                s.settings.voice_active.store(false, Ordering::Relaxed);
+                                if let Ok(mut vp) = s.settings.voice_player.lock() {
+                                    *vp = None;
+                                }
                                 s.p2p.close();
                                 if let Some(tx) = s.stop_tx.take() { let _ = tx.send(()); }
                             }
@@ -657,6 +766,10 @@ async fn handle_connection(
 
     for (sid, mut sess) in sessions.drain() {
         sess.settings.active.store(false, Ordering::Relaxed);
+        sess.settings.voice_active.store(false, Ordering::Relaxed);
+        if let Ok(mut vp) = sess.settings.voice_player.lock() {
+            *vp = None;
+        }
         sess.p2p.close();
         if let Some(tx) = sess.stop_tx.take() {
             let _ = tx.send(());
@@ -727,6 +840,7 @@ fn start_session(
         let sid_ctrl = session_id.clone();
         let p2p_tx = p2p_in_tx.clone();
         let settings_kf = settings.clone();
+        let settings_voice = settings.clone();
         P2pManager::spawn(
             session_id.clone(),
             e2e.clone(),
@@ -737,6 +851,17 @@ fn start_session(
             move || {
                 settings_kf.force_keyframe.store(true, Ordering::Release);
                 settings_kf.wake_capture();
+            },
+            move |raw| {
+                if raw.len() > 6 && raw[0] == PACKET_VOICE_PCM {
+                    let sr = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]);
+                    let ch = raw[5];
+                    if let Ok(guard) = settings_voice.voice_player.lock() {
+                        if let Some(player) = guard.as_ref() {
+                            player.push_pcm(sr, ch, &raw[6..]);
+                        }
+                    }
+                }
             },
         )
     };
@@ -751,6 +876,7 @@ fn start_session(
     // 1. Spawn remote audio capture & streaming task if permitted (strictly P2P — zero server relay)
     if permissions.allow_audio {
         let active = settings.active.clone();
+        let voice_active_gate = settings.voice_active.clone();
         let p2p_audio = p2p.clone();
         let mut audio_rx = spawn_audio_capture(active.clone());
 
@@ -758,6 +884,11 @@ fn start_session(
             while let Some(chunk) = audio_rx.recv().await {
                 if !active.load(Ordering::Relaxed) {
                     break;
+                }
+                // Anti-echo guard: mute system loopback audio while a voice call is active
+                // so the caller's voice from the host speakers never bounces back!
+                if voice_active_gate.load(Ordering::Relaxed) {
+                    continue;
                 }
                 if !p2p_audio.is_media_ready() {
                     continue;
@@ -937,12 +1068,48 @@ fn start_session(
     });
 }
 
+fn activate_host_voice(sess: &RunningSession) {
+    if sess.settings.voice_active.swap(true, Ordering::SeqCst) {
+        return; // already active
+    }
+    let voice_active = sess.settings.voice_active.clone();
+    let voice_muted = sess.settings.voice_muted.clone();
+    let player = VoicePlayer::spawn(voice_active.clone());
+    if let Ok(mut guard) = sess.settings.voice_player.lock() {
+        *guard = Some(player);
+    }
+    let p2p = sess.p2p.clone();
+    let mut mic_rx = spawn_mic_capture(voice_active.clone(), voice_muted);
+    tokio::spawn(async move {
+        while let Some(chunk) = mic_rx.recv().await {
+            if !voice_active.load(Ordering::Relaxed) {
+                break;
+            }
+            if !p2p.is_media_ready() {
+                continue;
+            }
+            let pkt = encode_voice_packet(chunk.sample_rate, chunk.channels, &chunk.pcm_i16_le);
+            let _ = p2p.try_send_media(pkt);
+        }
+    });
+}
+
+fn deactivate_host_voice(sess: &RunningSession) {
+    sess.settings.voice_active.store(false, Ordering::SeqCst);
+    sess.settings.voice_muted.store(false, Ordering::Relaxed);
+    if let Ok(mut guard) = sess.settings.voice_player.lock() {
+        *guard = None;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_session_message(
     session_id: &str,
     msg: SessionMessage,
     sess: &RunningSession,
     input_tx: &std::sync::mpsc::Sender<InputAction>,
     out_tx: &mpsc::UnboundedSender<WsMessage>,
+    event_tx: &mpsc::UnboundedSender<AgentEvent>,
 ) {
     match msg {
         SessionMessage::StreamConfig {
@@ -1159,6 +1326,42 @@ fn handle_session_message(
             if let Some(status) = status {
                 send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
             }
+        }
+
+        SessionMessage::VoiceCallControl { action } => {
+            match action.as_str() {
+                "start" | "accept" => {
+                    activate_host_voice(sess);
+                    let muted = sess.settings.voice_muted.load(Ordering::Relaxed);
+                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                        session_id: session_id.to_string(),
+                        state: "active".into(),
+                        muted,
+                    });
+                }
+                "end" => {
+                    deactivate_host_voice(sess);
+                    let _ = event_tx.send(AgentEvent::VoiceCallState {
+                        session_id: session_id.to_string(),
+                        state: "idle".into(),
+                        muted: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        SessionMessage::ChatMessage {
+            sender,
+            text,
+            timestamp,
+        } => {
+            let _ = event_tx.send(AgentEvent::ChatMessage {
+                session_id: session_id.to_string(),
+                sender,
+                text,
+                timestamp,
+            });
         }
 
         _ => {}

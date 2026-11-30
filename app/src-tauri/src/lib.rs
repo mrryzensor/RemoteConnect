@@ -83,6 +83,16 @@ pub fn default_recordings_dir() -> String {
     "RemoteConnect-Recordings".into()
 }
 
+fn default_widget_border_radius() -> u16 {
+    12
+}
+fn default_widget_opacity() -> u8 {
+    92
+}
+fn default_widget_position() -> String {
+    "bottom_right".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPreferences {
     #[serde(default = "default_recordings_dir")]
@@ -91,6 +101,16 @@ pub struct UserPreferences {
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
     pub show_host_widget: bool,
+    #[serde(default = "default_widget_border_radius")]
+    pub widget_border_radius: u16,
+    #[serde(default = "default_widget_opacity")]
+    pub widget_opacity: u8,
+    #[serde(default = "default_widget_position")]
+    pub widget_position: String,
+    #[serde(default)]
+    pub widget_compact: bool,
+    #[serde(default = "default_true")]
+    pub widget_show_chat_button: bool,
     #[serde(default = "default_fps")]
     pub default_fps: u8,
     #[serde(default = "default_bitrate")]
@@ -113,6 +133,11 @@ impl Default for UserPreferences {
             recordings_dir: default_recordings_dir(),
             minimize_to_tray: true,
             show_host_widget: true,
+            widget_border_radius: default_widget_border_radius(),
+            widget_opacity: default_widget_opacity(),
+            widget_position: default_widget_position(),
+            widget_compact: false,
+            widget_show_chat_button: true,
             default_fps: 30,
             default_bitrate_kbps: 2500,
             default_scale: 1.0,
@@ -344,6 +369,8 @@ struct DesktopState {
     agent_status: Mutex<String>,
     active_sessions: Mutex<Vec<ActiveHostSessionInfo>>,
     viewer_active: AtomicBool,
+    viewer_mic_active: std::sync::Arc<AtomicBool>,
+    viewer_mic_muted: std::sync::Arc<AtomicBool>,
 }
 
 // ============================================================
@@ -519,14 +546,42 @@ mod webview2_check {
 // ============================================================
 
 #[cfg(not(target_os = "android"))]
+fn position_host_widget(win: &tauri::WebviewWindow, width: f64, height: f64, position: &str) {
+    if let Ok(Some(monitor)) = win.current_monitor() {
+        let size = monitor.size();
+        let scale = monitor.scale_factor();
+        let w_px = (width * scale) as i32;
+        let h_px = (height * scale) as i32;
+        let margin_x = (16.0 * scale) as i32;
+        let margin_top = (16.0 * scale) as i32;
+        let margin_bottom = (58.0 * scale) as i32;
+        let (x, y) = match position {
+            "bottom_left" => (margin_x, (size.height as i32 - h_px - margin_bottom).max(0)),
+            "top_left" => (margin_x, margin_top),
+            "top_right" => ((size.width as i32 - w_px - margin_x).max(0), margin_top),
+            _ => (
+                (size.width as i32 - w_px - margin_x).max(0),
+                (size.height as i32 - h_px - margin_bottom).max(0),
+            ),
+        };
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 fn show_or_create_host_widget(app: &AppHandle) {
+    let pos = app
+        .try_state::<DesktopState>()
+        .map(|st| st.config.lock().unwrap().preferences.widget_position.clone())
+        .unwrap_or_else(|| "bottom_right".into());
+
     if let Some(win) = app.get_webview_window("host-widget") {
         let _ = win.show();
         return;
     }
 
-    let width = 304.0;
-    let height = 42.0;
+    let width = 368.0;
+    let height = 46.0;
 
     let builder = WebviewWindowBuilder::new(
         app,
@@ -537,24 +592,15 @@ fn show_or_create_host_widget(app: &AppHandle) {
     .inner_size(width, height)
     .resizable(false)
     .decorations(false)
+    .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
     .visible(true);
 
     if let Ok(win) = builder.build() {
-        // Position unobtrusively at the bottom-right corner above the taskbar
-        if let Ok(Some(monitor)) = win.current_monitor() {
-            let size = monitor.size();
-            let scale = monitor.scale_factor();
-            let w_px = (width * scale) as i32;
-            let h_px = (height * scale) as i32;
-            let margin_x = (16.0 * scale) as i32;
-            let margin_y = (58.0 * scale) as i32;
-            let x = (size.width as i32 - w_px - margin_x).max(0);
-            let y = (size.height as i32 - h_px - margin_y).max(0);
-            let _ = win.set_position(PhysicalPosition::new(x, y));
-        }
+        position_host_widget(&win, width, height, &pos);
     }
 }
 
@@ -740,6 +786,15 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
                                     }
                                 }
                             });
+                        }
+                    }
+                    AgentEvent::VoiceCallState { .. } | AgentEvent::ChatMessage { .. } => {
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
+                            if show_widget {
+                                show_or_create_host_widget(&app_handle);
+                            }
                         }
                     }
                     AgentEvent::Error { .. } => {}
@@ -1203,7 +1258,83 @@ fn hide_widget_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn resize_widget_window(app: AppHandle, width: f64, height: f64) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(win) = app.get_webview_window("host-widget") {
+        let _ = win.set_size(tauri::LogicalSize::new(width.clamp(220.0, 520.0), height.clamp(38.0, 520.0)));
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, width, height);
+    }
+}
+
+#[tauri::command]
+fn voice_call_control(state: State<'_, DesktopState>, session_id: String, action: String) {
+    if let Some(handle) = state.agent.lock().unwrap().as_ref() {
+        handle.voice_control(session_id, action);
+    }
+}
+
+#[tauri::command]
+fn send_host_chat(state: State<'_, DesktopState>, session_id: String, text: String) {
+    let sender = state.config.lock().unwrap().device_name.clone();
+    if let Some(handle) = state.agent.lock().unwrap().as_ref() {
+        handle.send_chat(session_id, sender, text);
+    }
+}
+
+#[tauri::command]
+fn start_viewer_mic(app: AppHandle, state: State<'_, DesktopState>) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        use base64::Engine as _;
+        if state.viewer_mic_active.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        state.viewer_mic_muted.store(false, Ordering::Relaxed);
+        let active = state.viewer_mic_active.clone();
+        let muted = state.viewer_mic_muted.clone();
+        let mut rx = remoteconnect_agent::voice::spawn_mic_capture(active.clone(), muted);
+        tauri::async_runtime::spawn(async move {
+            while let Some(chunk) = rx.recv().await {
+                if !active.load(Ordering::Relaxed) {
+                    break;
+                }
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&chunk.pcm_i16_le);
+                let _ = app.emit(
+                    "viewer-mic-pcm",
+                    serde_json::json!({
+                        "sample_rate": chunk.sample_rate,
+                        "channels": chunk.channels,
+                        "pcm_b64": b64,
+                    }),
+                );
+            }
+        });
+        true
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, state);
+        false
+    }
+}
+
+#[tauri::command]
+fn stop_viewer_mic(state: State<'_, DesktopState>) {
+    state.viewer_mic_active.store(false, Ordering::SeqCst);
+    state.viewer_mic_muted.store(false, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_viewer_mic_muted(state: State<'_, DesktopState>, muted: bool) {
+    state.viewer_mic_muted.store(muted, Ordering::Relaxed);
+}
+
+#[tauri::command]
 fn update_preferences(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     mut preferences: UserPreferences,
 ) -> AppConfig {
@@ -1213,11 +1344,25 @@ fn update_preferences(
     preferences.default_fps = preferences.default_fps.clamp(10, 60);
     preferences.default_bitrate_kbps = preferences.default_bitrate_kbps.clamp(500, 8000);
     preferences.default_scale = preferences.default_scale.clamp(0.5, 1.0);
+    preferences.widget_border_radius = preferences.widget_border_radius.clamp(0, 24);
+    preferences.widget_opacity = preferences.widget_opacity.clamp(35, 100);
 
+    let pos = preferences.widget_position.clone();
     let mut cfg = state.config.lock().unwrap();
-    cfg.preferences = preferences;
+    cfg.preferences = preferences.clone();
     cfg.save();
-    cfg.clone()
+    let out = cfg.clone();
+    drop(cfg);
+
+    let _ = app.emit("preferences-updated", &preferences);
+    #[cfg(not(target_os = "android"))]
+    if let Some(win) = app.get_webview_window("host-widget") {
+        let w = if preferences.widget_compact { 290.0 } else { 368.0 };
+        let h = if preferences.widget_compact { 40.0 } else { 46.0 };
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        position_host_widget(&win, w, h, &pos);
+    }
+    out
 }
 
 #[tauri::command]
@@ -1590,6 +1735,8 @@ pub fn run() {
             agent_status: Mutex::new("offline".into()),
             active_sessions: Mutex::new(vec![]),
             viewer_active: AtomicBool::new(false),
+            viewer_mic_active: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer_mic_muted: std::sync::Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             // Only override config dir on Android (where ProjectDirs returns None).
@@ -1704,6 +1851,12 @@ pub fn run() {
             set_viewer_mode,
             show_main_window,
             hide_widget_window,
+            resize_widget_window,
+            voice_call_control,
+            send_host_chat,
+            start_viewer_mic,
+            stop_viewer_mic,
+            set_viewer_mic_muted,
             update_preferences,
             save_recording_file,
             open_folder,
