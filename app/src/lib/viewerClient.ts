@@ -103,6 +103,7 @@ export class RemoteViewerClient {
   // Dedicated low-latency playback for bidirectional P2P voice calls (unaffected by anti-echo system mute)
   private voiceAudioCtx: AudioContext | null = null;
   private nextVoiceTime = 0;
+  private lastVoicePlaybackMs = 0;
 
   constructor(private readonly cb: ViewerCallbacks) {}
 
@@ -787,12 +788,19 @@ export class RemoteViewerClient {
 
     const audioBuffer = this.voiceAudioCtx.createBuffer(channels, frameCount, sampleRate);
     const pcmView = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+    let peak = 0;
     for (let ch = 0; ch < channels; ch++) {
       const channelData = audioBuffer.getChannelData(ch);
       for (let i = 0; i < frameCount; i++) {
         const sampleIdx = (i * channels + ch) * 2;
-        channelData[i] = pcmView.getInt16(sampleIdx, true) / 32768;
+        const raw = pcmView.getInt16(sampleIdx, true);
+        const abs = raw < 0 ? -raw : raw;
+        if (abs > peak) peak = abs;
+        channelData[i] = raw / 32768;
       }
+    }
+    if (peak > 140) {
+      this.lastVoicePlaybackMs = performance.now();
     }
 
     const src = this.voiceAudioCtx.createBufferSource();
@@ -1030,6 +1038,8 @@ export class RemoteViewerClient {
   sendVoicePcm(sampleRate: number, channels: number, pcmBytes: Uint8Array) {
     if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
     if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
+    // Anti-echo ducking on viewer side: suppress outgoing mic while remote voice is playing locally
+    if (performance.now() - this.lastVoicePlaybackMs < 240) return;
     const pkt = new Uint8Array(6 + pcmBytes.byteLength);
     pkt[0] = PACKET_VOICE_PCM;
     const view = new DataView(pkt.buffer);

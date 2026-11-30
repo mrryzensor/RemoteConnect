@@ -363,14 +363,36 @@ impl AppConfig {
     }
 }
 
+const HEADLESS_IPC_ADDR: &str = "127.0.0.1:47829";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum HeadlessIpcCmd {
+    Disconnect { session_id: String },
+    Voice { session_id: String, action: String },
+    Chat { session_id: String, sender: String, text: String },
+}
+
 struct DesktopState {
     config: Mutex<AppConfig>,
     agent: Mutex<Option<AgentHandle>>,
+    ipc_cmd_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     agent_status: Mutex<String>,
     active_sessions: Mutex<Vec<ActiveHostSessionInfo>>,
+    voice_active: AtomicBool,
     viewer_active: AtomicBool,
     viewer_mic_active: std::sync::Arc<AtomicBool>,
     viewer_mic_muted: std::sync::Arc<AtomicBool>,
+}
+
+impl DesktopState {
+    fn send_ipc(&self, cmd: &HeadlessIpcCmd) {
+        if let Some(tx) = self.ipc_cmd_tx.lock().unwrap().as_ref() {
+            if let Ok(line) = serde_json::to_string(cmd) {
+                let _ = tx.send(line);
+            }
+        }
+    }
 }
 
 // ============================================================
@@ -576,6 +598,8 @@ fn show_or_create_host_widget(app: &AppHandle) {
         .unwrap_or_else(|| "bottom_right".into());
 
     if let Some(win) = app.get_webview_window("host-widget") {
+        let _ = win.unminimize();
+        let _ = win.set_always_on_top(true);
         let _ = win.show();
         return;
     }
@@ -688,14 +712,90 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
 }
 
 #[cfg(not(target_os = "android"))]
+fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
+    if let Some(st) = app_handle.try_state::<DesktopState>() {
+        match &ev {
+            AgentEvent::Connecting { .. } => {
+                *st.agent_status.lock().unwrap() = "connecting".into();
+            }
+            AgentEvent::Registered { .. } => {
+                *st.agent_status.lock().unwrap() = "online".into();
+            }
+            AgentEvent::Disconnected { .. } => {
+                *st.agent_status.lock().unwrap() = "offline".into();
+            }
+            AgentEvent::IncomingRequest { .. } => {
+                reveal_main_window(app_handle);
+            }
+            AgentEvent::SessionStarted {
+                session_id,
+                viewer_name,
+            } => {
+                {
+                    let mut list = st.active_sessions.lock().unwrap();
+                    list.retain(|s| s.session_id != *session_id);
+                    list.push(ActiveHostSessionInfo {
+                        session_id: session_id.clone(),
+                        viewer_name: viewer_name.clone(),
+                    });
+                }
+                let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
+                if !st.viewer_active.load(Ordering::Relaxed) {
+                    if let Some(main_win) = app_handle.get_webview_window("main") {
+                        let _ = main_win.hide();
+                    }
+                }
+                if show_widget {
+                    show_or_create_host_widget(app_handle);
+                }
+            }
+            AgentEvent::SessionEnded { session_id, .. } => {
+                let remaining = {
+                    let mut list = st.active_sessions.lock().unwrap();
+                    list.retain(|s| s.session_id != *session_id);
+                    list.len()
+                };
+                if remaining == 0 {
+                    st.voice_active.store(false, Ordering::Relaxed);
+                    let app_for_hide = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                        if let Some(state_now) = app_for_hide.try_state::<DesktopState>() {
+                            if state_now.active_sessions.lock().unwrap().is_empty() {
+                                hide_host_widget(&app_for_hide);
+                            }
+                        }
+                    });
+                }
+            }
+            AgentEvent::VoiceCallState { state, .. } => {
+                st.voice_active.store(state == "active", Ordering::Relaxed);
+                let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
+                if show_widget {
+                    show_or_create_host_widget(app_handle);
+                }
+            }
+            AgentEvent::ChatMessage { .. } => {
+                let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
+                if show_widget {
+                    show_or_create_host_widget(app_handle);
+                }
+            }
+            AgentEvent::Error { .. } => {}
+        }
+    }
+    let _ = app_handle.emit("agent-event", &ev);
+}
+
+#[cfg(not(target_os = "android"))]
 fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
     let cfg = state.config.lock().unwrap().clone();
     if let Some(old) = state.agent.lock().unwrap().take() {
         old.stop();
     }
 
-    // If the LocalSystem Windows Service is running, let it handle host connections
-    // (Lock Screen / Winlogon / UAC) without competing for the same Device ID!
+    // If the LocalSystem Windows Service is running, connect to its local IPC bridge (127.0.0.1:47829)
+    // so the Desktop UI, System Tray, and Floating Widget receive live sessions, voice, and chat events!
     #[cfg(target_os = "windows")]
     if win_service::is_service_running() {
         *state.agent_status.lock().unwrap() = "online".into();
@@ -706,6 +806,48 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
                 server_version: "SYSTEM".into(),
             },
         );
+        if state.ipc_cmd_tx.lock().unwrap().is_none() {
+            let (ipc_tx, mut ipc_rx) = mpsc::unbounded_channel::<String>();
+            *state.ipc_cmd_tx.lock().unwrap() = Some(ipc_tx);
+            let app_ipc = app.clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                loop {
+                    match tokio::net::TcpStream::connect(HEADLESS_IPC_ADDR).await {
+                        Ok(stream) => {
+                            let (rd, mut wr) = stream.into_split();
+                            let mut lines = BufReader::new(rd).lines();
+                            loop {
+                                tokio::select! {
+                                    line_res = lines.next_line() => {
+                                        match line_res {
+                                            Ok(Some(line)) => {
+                                                if let Ok(ev) = serde_json::from_str::<AgentEvent>(&line) {
+                                                    process_desktop_agent_event(&app_ipc, ev);
+                                                }
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                    Some(cmd_line) = ipc_rx.recv() => {
+                                        let mut out = cmd_line;
+                                        out.push('\n');
+                                        if wr.write_all(out.as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            // Drain queued commands while reconnecting
+                            while ipc_rx.try_recv().is_ok() {}
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            });
+        }
         return;
     }
 
@@ -730,77 +872,7 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(ev) = ev_rx.recv().await {
-            if let Some(st) = app_handle.try_state::<DesktopState>() {
-                match &ev {
-                    AgentEvent::Connecting { .. } => {
-                        *st.agent_status.lock().unwrap() = "connecting".into();
-                    }
-                    AgentEvent::Registered { .. } => {
-                        *st.agent_status.lock().unwrap() = "online".into();
-                    }
-                    AgentEvent::Disconnected { .. } => {
-                        *st.agent_status.lock().unwrap() = "offline".into();
-                    }
-                    AgentEvent::IncomingRequest { .. } => {
-                        // Bring main window to front only when manual approval is required
-                        reveal_main_window(&app_handle);
-                    }
-                    AgentEvent::SessionStarted {
-                        session_id,
-                        viewer_name,
-                    } => {
-                        {
-                            let mut list = st.active_sessions.lock().unwrap();
-                            list.retain(|s| s.session_id != *session_id);
-                            list.push(ActiveHostSessionInfo {
-                                session_id: session_id.clone(),
-                                viewer_name: viewer_name.clone(),
-                            });
-                        }
-                        // Show ONLY the ultra-minimalist floating widget on the remote host
-                        // (hide the full main window unless the user is actively viewing another PC)
-                        let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
-                        if !st.viewer_active.load(Ordering::Relaxed) {
-                            if let Some(main_win) = app_handle.get_webview_window("main") {
-                                let _ = main_win.hide();
-                            }
-                        }
-                        if show_widget {
-                            show_or_create_host_widget(&app_handle);
-                        }
-                    }
-                    AgentEvent::SessionEnded { session_id, .. } => {
-                        let remaining = {
-                            let mut list = st.active_sessions.lock().unwrap();
-                            list.retain(|s| s.session_id != *session_id);
-                            list.len()
-                        };
-                        if remaining == 0 {
-                            // Keep the widget visible for 2.5s so the user clearly sees "Desconectado"
-                            let app_for_hide = app_handle.clone();
-                            tauri::async_runtime::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-                                if let Some(state_now) = app_for_hide.try_state::<DesktopState>() {
-                                    if state_now.active_sessions.lock().unwrap().is_empty() {
-                                        hide_host_widget(&app_for_hide);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    AgentEvent::VoiceCallState { .. } | AgentEvent::ChatMessage { .. } => {
-                        #[cfg(not(target_os = "android"))]
-                        {
-                            let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
-                            if show_widget {
-                                show_or_create_host_widget(&app_handle);
-                            }
-                        }
-                    }
-                    AgentEvent::Error { .. } => {}
-                }
-            }
-            let _ = app_handle.emit("agent-event", &ev);
+            process_desktop_agent_event(&app_handle, ev);
         }
     });
 }
@@ -1273,6 +1345,8 @@ fn resize_widget_window(app: AppHandle, width: f64, height: f64) {
 fn voice_call_control(state: State<'_, DesktopState>, session_id: String, action: String) {
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.voice_control(session_id, action);
+    } else {
+        state.send_ipc(&HeadlessIpcCmd::Voice { session_id, action });
     }
 }
 
@@ -1281,6 +1355,12 @@ fn send_host_chat(state: State<'_, DesktopState>, session_id: String, text: Stri
     let sender = state.config.lock().unwrap().device_name.clone();
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.send_chat(session_id, sender, text);
+    } else {
+        state.send_ipc(&HeadlessIpcCmd::Chat {
+            session_id,
+            sender,
+            text,
+        });
     }
 }
 
@@ -1295,7 +1375,7 @@ fn start_viewer_mic(app: AppHandle, state: State<'_, DesktopState>) -> bool {
         state.viewer_mic_muted.store(false, Ordering::Relaxed);
         let active = state.viewer_mic_active.clone();
         let muted = state.viewer_mic_muted.clone();
-        let mut rx = remoteconnect_agent::voice::spawn_mic_capture(active.clone(), muted);
+        let mut rx = remoteconnect_agent::voice::spawn_mic_capture(active.clone(), muted, None);
         tauri::async_runtime::spawn(async move {
             while let Some(chunk) = rx.recv().await {
                 if !active.load(Ordering::Relaxed) {
@@ -1547,6 +1627,8 @@ fn respond_incoming_request(
 fn disconnect_host_session(state: State<'_, DesktopState>, session_id: String) {
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.disconnect_session(session_id);
+    } else {
+        state.send_ipc(&HeadlessIpcCmd::Disconnect { session_id });
     }
 }
 
@@ -1635,11 +1717,100 @@ pub fn run() {
                     },
                     ev_tx,
                 );
-                // Drain events and periodically sync PIN/password edits made from GUI
+                // Localhost-only IPC bridge (127.0.0.1:47829) so the interactive Desktop UI,
+                // System Tray, and Floating Widget stay 100% synced with the LocalSystem service!
+                let (bcast_tx, _) = tokio::sync::broadcast::channel::<String>(64);
+                let active_list: std::sync::Arc<Mutex<Vec<(String, String)>>> =
+                    std::sync::Arc::new(Mutex::new(Vec::new()));
+                {
+                    let bcast_srv = bcast_tx.clone();
+                    let active_srv = active_list.clone();
+                    let handle_srv = handle.clone();
+                    tokio::spawn(async move {
+                        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                        if let Ok(listener) = tokio::net::TcpListener::bind(HEADLESS_IPC_ADDR).await {
+                            while let Ok((stream, _)) = listener.accept().await {
+                                let mut rx = bcast_srv.subscribe();
+                                let snapshot = active_srv.lock().unwrap().clone();
+                                let h = handle_srv.clone();
+                                tokio::spawn(async move {
+                                    let (rd, mut wr) = stream.into_split();
+                                    // Replay any currently active sessions immediately
+                                    for (sid, vname) in snapshot {
+                                        let ev = AgentEvent::SessionStarted {
+                                            session_id: sid,
+                                            viewer_name: vname,
+                                        };
+                                        if let Ok(mut line) = serde_json::to_string(&ev) {
+                                            line.push('\n');
+                                            if wr.write_all(line.as_bytes()).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    let mut lines = BufReader::new(rd).lines();
+                                    loop {
+                                        tokio::select! {
+                                            ev_res = rx.recv() => {
+                                                match ev_res {
+                                                    Ok(mut line) => {
+                                                        line.push('\n');
+                                                        if wr.write_all(line.as_bytes()).await.is_err() {
+                                                            break;
+                                                        }
+                                                    }
+                                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                                    Err(_) => break,
+                                                }
+                                            }
+                                            cmd_res = lines.next_line() => {
+                                                match cmd_res {
+                                                    Ok(Some(line)) => {
+                                                        if let Ok(cmd) = serde_json::from_str::<HeadlessIpcCmd>(&line) {
+                                                            match cmd {
+                                                                HeadlessIpcCmd::Disconnect { session_id } => {
+                                                                    h.disconnect_session(session_id);
+                                                                }
+                                                                HeadlessIpcCmd::Voice { session_id, action } => {
+                                                                    h.voice_control(session_id, action);
+                                                                }
+                                                                HeadlessIpcCmd::Chat { session_id, sender, text } => {
+                                                                    h.send_chat(session_id, sender, text);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    _ => break,
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    });
+                }
+
+                // Forward all events to local UI clients and periodically sync PIN/password edits
                 let mut reload_interval = tokio::time::interval(std::time::Duration::from_secs(4));
                 loop {
                     tokio::select! {
-                        Some(_) = ev_rx.recv() => {}
+                        Some(ev) = ev_rx.recv() => {
+                            match &ev {
+                                AgentEvent::SessionStarted { session_id, viewer_name } => {
+                                    let mut list = active_list.lock().unwrap();
+                                    list.retain(|(s, _)| s != session_id);
+                                    list.push((session_id.clone(), viewer_name.clone()));
+                                }
+                                AgentEvent::SessionEnded { session_id, .. } => {
+                                    active_list.lock().unwrap().retain(|(s, _)| s != session_id);
+                                }
+                                _ => {}
+                            }
+                            if let Ok(line) = serde_json::to_string(&ev) {
+                                let _ = bcast_tx.send(line);
+                            }
+                        }
                         _ = reload_interval.tick() => {
                             let latest = AppConfig::load_or_create();
                             if latest.pin != cfg.pin
@@ -1732,8 +1903,10 @@ pub fn run() {
         .manage(DesktopState {
             config: Mutex::new(initial_cfg),
             agent: Mutex::new(None),
+            ipc_cmd_tx: Mutex::new(None),
             agent_status: Mutex::new("offline".into()),
             active_sessions: Mutex::new(vec![]),
+            voice_active: AtomicBool::new(false),
             viewer_active: AtomicBool::new(false),
             viewer_mic_active: std::sync::Arc::new(AtomicBool::new(false)),
             viewer_mic_muted: std::sync::Arc::new(AtomicBool::new(false)),
@@ -1754,9 +1927,42 @@ pub fn run() {
                 // 1. Setup System Tray icon + menu
                 let open_item =
                     MenuItem::with_id(app, "open", "Abrir RemoteConnect", true, None::<&str>)?;
+                let widget_item = MenuItem::with_id(
+                    app,
+                    "show_widget",
+                    "Mostrar widget flotante",
+                    true,
+                    None::<&str>,
+                )?;
+                let voice_item = MenuItem::with_id(
+                    app,
+                    "toggle_voice",
+                    "Llamada de voz (Iniciar / Colgar)",
+                    true,
+                    None::<&str>,
+                )?;
+                let chat_item =
+                    MenuItem::with_id(app, "open_chat", "Abrir chat P2P", true, None::<&str>)?;
+                let disc_item = MenuItem::with_id(
+                    app,
+                    "disconnect_all",
+                    "Desconectar sesión activa",
+                    true,
+                    None::<&str>,
+                )?;
                 let quit_item =
                     MenuItem::with_id(app, "quit", "Salir completamente", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+                let menu = Menu::with_items(
+                    app,
+                    &[
+                        &open_item,
+                        &widget_item,
+                        &voice_item,
+                        &chat_item,
+                        &disc_item,
+                        &quit_item,
+                    ],
+                )?;
 
                 let mut tray_builder = TrayIconBuilder::with_id("main-tray")
                     .tooltip("RemoteConnect — Disponible en segundo plano")
@@ -1764,6 +1970,57 @@ pub fn run() {
                     .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "open" => reveal_main_window(app),
+                        "show_widget" => show_or_create_host_widget(app),
+                        "toggle_voice" => {
+                            show_or_create_host_widget(app);
+                            if let Some(st) = app.try_state::<DesktopState>() {
+                                let first_sid = st
+                                    .active_sessions
+                                    .lock()
+                                    .unwrap()
+                                    .first()
+                                    .map(|s| s.session_id.clone());
+                                if let Some(sid) = first_sid {
+                                    let action = if st.voice_active.load(Ordering::Relaxed) {
+                                        "end"
+                                    } else {
+                                        "start"
+                                    };
+                                    if let Some(h) = st.agent.lock().unwrap().as_ref() {
+                                        h.voice_control(sid, action.into());
+                                    } else {
+                                        st.send_ipc(&HeadlessIpcCmd::Voice {
+                                            session_id: sid,
+                                            action: action.into(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "open_chat" => {
+                            show_or_create_host_widget(app);
+                            let _ = app.emit("widget-open-chat", ());
+                        }
+                        "disconnect_all" => {
+                            if let Some(st) = app.try_state::<DesktopState>() {
+                                let sids: Vec<String> = st
+                                    .active_sessions
+                                    .lock()
+                                    .unwrap()
+                                    .iter()
+                                    .map(|s| s.session_id.clone())
+                                    .collect();
+                                for sid in sids {
+                                    if let Some(h) = st.agent.lock().unwrap().as_ref() {
+                                        h.disconnect_session(sid);
+                                    } else {
+                                        st.send_ipc(&HeadlessIpcCmd::Disconnect {
+                                            session_id: sid,
+                                        });
+                                    }
+                                }
+                            }
+                        }
                         "quit" => {
                             if let Some(st) = app.try_state::<DesktopState>() {
                                 if let Some(agent) = st.agent.lock().unwrap().take() {

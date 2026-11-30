@@ -159,7 +159,7 @@ export function RemoteViewer({
     alt: boolean;
     altGr: boolean;
   }>({ ctrl: false, shift: false, win: false, alt: false, altGr: false });
-  const mobileInputRef = useRef<HTMLInputElement>(null);
+  const mobileInputRef = useRef<HTMLDivElement>(null);
   const [_virtualCursor, setVirtualCursor] = useState<{ x: number; y: number }>({
     x: 0.5,
     y: 0.5,
@@ -1358,8 +1358,35 @@ export function RemoteViewer({
     releaseAllStickyMods();
   };
 
-  const handleMobileTextInput = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
+  const handleMobileTextInput = (e: React.FormEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    // If Gboard inserted an <img> directly into contentEditable, convert & paste it to the remote PC
+    const embeddedImg = el.querySelector("img");
+    if (embeddedImg && embeddedImg.src && permissions.allow_file_transfer && permissions.allow_clipboard) {
+      const src = embeddedImg.src;
+      el.innerHTML = "";
+      void fetch(src)
+        .then((r) => r.blob())
+        .then(async (blob) => {
+          const ext = blob.type.includes("jpeg")
+            ? "jpg"
+            : blob.type.includes("webp")
+              ? "webp"
+              : blob.type.includes("gif")
+                ? "gif"
+                : "png";
+          const file = new File([blob], `clipboard-image-${Date.now()}.${ext}`, {
+            type: blob.type || "image/png",
+          });
+          flashToast("Pegando imagen en la PC remota...");
+          await clientRef.current?.pasteFileToHost(file, true);
+        })
+        .catch(() => {});
+      return;
+    }
+
+    const val = el.textContent || "";
+    el.innerHTML = "";
     if (!val || !permissions.allow_input) return;
     const hasMod =
       stickyMods.ctrl || stickyMods.alt || stickyMods.win || stickyMods.altGr;
@@ -1377,14 +1404,66 @@ export function RemoteViewer({
       }
     }
     releaseAllStickyMods();
-    e.target.value = "";
   };
 
-  const handleMobileInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleMobileInputKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!permissions.allow_input) return;
     if (e.key === "Backspace" || e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
       tapSpecialKey(e.key, e.key);
+    }
+  };
+
+  const handleMobilePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const collected: File[] = [];
+    if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+      collected.push(...Array.from(e.clipboardData.files));
+    } else if (e.clipboardData?.items) {
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) collected.push(f);
+        }
+      }
+    }
+
+    if (collected.length > 0 && permissions.allow_file_transfer && permissions.allow_clipboard) {
+      e.preventDefault();
+      if (mobileInputRef.current) mobileInputRef.current.innerHTML = "";
+      for (const rawFile of collected) {
+        const ext = rawFile.type.includes("jpeg")
+          ? "jpg"
+          : rawFile.type.includes("webp")
+            ? "webp"
+            : rawFile.type.includes("gif")
+              ? "gif"
+              : "png";
+        const file =
+          rawFile.name && rawFile.name.includes(".")
+            ? rawFile
+            : new File([rawFile], `clipboard-image-${Date.now()}.${ext}`, {
+                type: rawFile.type || "image/png",
+              });
+        flashToast(`Pegando imagen en la PC remota (${file.name})...`);
+        await clientRef.current?.pasteFileToHost(file, true);
+      }
+      return;
+    }
+
+    const text = e.clipboardData?.getData("text/plain");
+    if (text) {
+      e.preventDefault();
+      if (mobileInputRef.current) mobileInputRef.current.innerHTML = "";
+      if (permissions.allow_clipboard) {
+        clientRef.current?.sendClipboard(text);
+      }
+      if (permissions.allow_input) {
+        clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
+        clientRef.current?.sendKeyEvent("KeyV", "v", true);
+        clientRef.current?.sendKeyEvent("KeyV", "v", false);
+        clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+      }
     }
   };
 
@@ -2043,16 +2122,16 @@ export function RemoteViewer({
       </div>
 
       {isTouchDevice && permissions.allow_input && (
-        <input
+        <div
           ref={mobileInputRef}
-          type="text"
+          contentEditable
+          suppressContentEditableWarning
           className="mobile-kbd-input"
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
           spellCheck={false}
-          onChange={handleMobileTextInput}
+          onInput={handleMobileTextInput}
           onKeyDown={handleMobileInputKeyDown}
+          onPaste={handleMobilePaste}
+          role="textbox"
           aria-label="Teclado virtual"
         />
       )}

@@ -1074,12 +1074,17 @@ fn activate_host_voice(sess: &RunningSession) {
     }
     let voice_active = sess.settings.voice_active.clone();
     let voice_muted = sess.settings.voice_muted.clone();
-    let player = VoicePlayer::spawn(voice_active.clone());
+    let last_playback_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let player = VoicePlayer::spawn(voice_active.clone(), last_playback_ms.clone());
     if let Ok(mut guard) = sess.settings.voice_player.lock() {
         *guard = Some(player);
     }
     let p2p = sess.p2p.clone();
-    let mut mic_rx = spawn_mic_capture(voice_active.clone(), voice_muted);
+    let mut mic_rx = spawn_mic_capture(
+        voice_active.clone(),
+        voice_muted,
+        Some(last_playback_ms),
+    );
     tokio::spawn(async move {
         while let Some(chunk) = mic_rx.recv().await {
             if !voice_active.load(Ordering::Relaxed) {

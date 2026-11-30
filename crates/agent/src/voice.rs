@@ -3,10 +3,10 @@
 
 use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
@@ -19,6 +19,17 @@ pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 /// Binary packet type on the P2P `media` DataChannel for bidirectional voice PCM.
 pub const PACKET_VOICE_PCM: u8 = 0x05;
 
+/// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
+/// on local speakers so speaker bleed never bounces back or causes acoustic feedback screech.
+const ECHO_SUPPRESS_TAIL_MS: u64 = 280;
+
+pub fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// A 40ms chunk of captured microphone audio (16 kHz mono i16 LE).
 pub struct VoiceChunk {
     pub sample_rate: u32,
@@ -28,9 +39,12 @@ pub struct VoiceChunk {
 
 /// Spawns a dedicated OS thread capturing the default microphone (`default_input_device`),
 /// resampling linearly to 16 kHz mono i16 LE in ~40ms chunks until `active` becomes false.
+/// When `playback_duck_ms` is provided, suppresses mic transmission while remote voice is
+/// actively playing on the local speakers (+280ms reverb tail) to eliminate echo & screech.
 pub fn spawn_mic_capture(
     active: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    playback_duck_ms: Option<Arc<AtomicU64>>,
 ) -> mpsc::UnboundedReceiver<VoiceChunk> {
     let (tx, rx) = mpsc::unbounded_channel();
 
@@ -64,13 +78,17 @@ pub fn spawn_mic_capture(
         let mut accum: Vec<u8> = Vec::with_capacity(target_samples * 2);
         let mut phase: f64 = 0.0;
         let mut max_abs: i32 = 0;
+        let mut hp_prev_x: f32 = 0.0;
+        let mut hp_prev_y: f32 = 0.0;
 
         let push_mono = move |mono_samples: &[f32],
-                         accum: &mut Vec<u8>,
-                         phase: &mut f64,
-                         max_abs: &mut i32,
-                         is_muted: bool,
-                         tx_c: &mpsc::UnboundedSender<VoiceChunk>| {
+                              accum: &mut Vec<u8>,
+                              phase: &mut f64,
+                              max_abs: &mut i32,
+                              hp_x: &mut f32,
+                              hp_y: &mut f32,
+                              is_muted: bool,
+                              tx_c: &mpsc::UnboundedSender<VoiceChunk>| {
             if is_muted {
                 accum.clear();
                 *max_abs = 0;
@@ -85,7 +103,11 @@ pub fn spawn_mic_capture(
                 let i0 = idx as usize;
                 let i1 = (i0 + 1).min(len - 1);
                 let frac = (idx - (i0 as f64)) as f32;
-                let s = mono_samples[i0] + (mono_samples[i1] - mono_samples[i0]) * frac;
+                let raw_s = mono_samples[i0] + (mono_samples[i1] - mono_samples[i0]) * frac;
+                // 1-pole DC-blocking high-pass filter removes DC hum & clicks
+                let s = raw_s - *hp_x + 0.992 * *hp_y;
+                *hp_x = raw_s;
+                *hp_y = s;
                 let sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
                 let a = (sample as i32).abs();
                 if a > *max_abs {
@@ -98,8 +120,15 @@ pub fn spawn_mic_capture(
                     let payload = std::mem::take(accum);
                     let peak = *max_abs;
                     *max_abs = 0;
-                    // Gentle voice noise gate so background hiss doesn't waste bandwidth
-                    if peak > 90 {
+                    // Acoustic echo suppressor: duck mic while remote voice plays on local speakers
+                    let speaker_active = playback_duck_ms
+                        .as_ref()
+                        .map(|ts| {
+                            now_epoch_ms().saturating_sub(ts.load(Ordering::Relaxed))
+                                < ECHO_SUPPRESS_TAIL_MS
+                        })
+                        .unwrap_or(false);
+                    if !speaker_active && peak > 220 {
                         let _ = tx_c.send(VoiceChunk {
                             sample_rate: VOICE_SAMPLE_RATE,
                             channels: 1,
@@ -129,7 +158,16 @@ pub fn spawn_mic_capture(
                             }
                             mono_buf.push(sum / (in_ch as f32));
                         }
-                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                        push_mono(
+                            &mono_buf,
+                            &mut accum,
+                            &mut phase,
+                            &mut max_abs,
+                            &mut hp_prev_x,
+                            &mut hp_prev_y,
+                            is_muted,
+                            &tx_c,
+                        );
                     },
                     err_fn,
                     None,
@@ -151,7 +189,16 @@ pub fn spawn_mic_capture(
                             }
                             mono_buf.push(sum / (in_ch as f32));
                         }
-                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                        push_mono(
+                            &mono_buf,
+                            &mut accum,
+                            &mut phase,
+                            &mut max_abs,
+                            &mut hp_prev_x,
+                            &mut hp_prev_y,
+                            is_muted,
+                            &tx_c,
+                        );
                     },
                     err_fn,
                     None,
@@ -173,7 +220,16 @@ pub fn spawn_mic_capture(
                             }
                             mono_buf.push(sum / (in_ch as f32));
                         }
-                        push_mono(&mono_buf, &mut accum, &mut phase, &mut max_abs, is_muted, &tx_c);
+                        push_mono(
+                            &mono_buf,
+                            &mut accum,
+                            &mut phase,
+                            &mut max_abs,
+                            &mut hp_prev_x,
+                            &mut hp_prev_y,
+                            is_muted,
+                            &tx_c,
+                        );
                     },
                     err_fn,
                     None,
@@ -211,11 +267,12 @@ pub fn spawn_mic_capture(
 pub struct VoicePlayer {
     queue: Arc<Mutex<VecDeque<f32>>>,
     out_rate: Arc<Mutex<u32>>,
+    last_playback_ms: Arc<AtomicU64>,
 }
 
 impl VoicePlayer {
     /// Spawns the native `cpal` speaker playback thread until `active` becomes false.
-    pub fn spawn(active: Arc<AtomicBool>) -> Self {
+    pub fn spawn(active: Arc<AtomicBool>, last_playback_ms: Arc<AtomicU64>) -> Self {
         let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::with_capacity(16_384)));
         let out_rate: Arc<Mutex<u32>> = Arc::new(Mutex::new(48_000));
         let queue_c = queue.clone();
@@ -342,7 +399,11 @@ impl VoicePlayer {
             info!("Native voice speaker playback stopped");
         });
 
-        Self { queue, out_rate }
+        Self {
+            queue,
+            out_rate,
+            last_playback_ms,
+        }
     }
 
     /// Push incoming mono/stereo i16 LE PCM from P2P into the playback ring buffer,
@@ -359,14 +420,24 @@ impl VoicePlayer {
         }
 
         let mut mono = Vec::with_capacity(frames);
+        let mut peak: i32 = 0;
         for f in 0..frames {
             let mut sum = 0.0f32;
             for c in 0..ch {
                 let off = (f * ch + c) * 2;
                 let s = i16::from_le_bytes([pcm_i16_le[off], pcm_i16_le[off + 1]]);
+                let a = (s as i32).abs();
+                if a > peak {
+                    peak = a;
+                }
                 sum += (s as f32) / 32768.0;
             }
             mono.push(sum / (ch as f32));
+        }
+
+        if peak > 140 {
+            self.last_playback_ms
+                .store(now_epoch_ms(), Ordering::Relaxed);
         }
 
         let dst_rate = self.out_rate.lock().map(|r| *r).unwrap_or(48_000);

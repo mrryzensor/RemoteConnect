@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   MessageSquare,
   Mic,
@@ -82,6 +83,15 @@ export function HostSessionWidget() {
 
     let unlistenAgent: (() => void) | undefined;
     let unlistenPrefs: (() => void) | undefined;
+    let unlistenOpenChat: (() => void) | undefined;
+
+    void listen("widget-open-chat", () => {
+      setChatOpen(true);
+    })
+      .then((fn) => {
+        unlistenOpenChat = fn;
+      })
+      .catch(() => {});
 
     void onAgentEvent((ev) => {
       if (ev.event === "session_started") {
@@ -131,6 +141,7 @@ export function HostSessionWidget() {
     return () => {
       unlistenAgent?.();
       unlistenPrefs?.();
+      unlistenOpenChat?.();
     };
   }, []);
 
