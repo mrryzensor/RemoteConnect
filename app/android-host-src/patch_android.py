@@ -84,6 +84,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -109,6 +111,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -176,6 +179,18 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
     webView.addJavascriptInterface(AndroidClipboardBridge(), "AndroidClipboard")
+
+    // Report exact Android soft keyboard (IME) height in CSS dp so the viewer
+    // never lets the bottom of the remote desktop hide behind Gboard (Android 15 edge-to-edge).
+    ViewCompat.setOnApplyWindowInsetsListener(webView) {{ v, insets ->
+      val imePx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+      val navPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+      val effectivePx = (imePx - navPx).coerceAtLeast(0)
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      val imeDp = (effectivePx / density).toInt()
+      evalJs("window.__onAndroidImeHeight && window.__onAndroidImeHeight($imeDp)")
+      ViewCompat.onApplyWindowInsets(v, insets)
+    }}
 
     // Enable native Gboard / Android rich-content image paste directly into the WebView
     ViewCompat.setOnReceiveContentListener(
@@ -576,19 +591,27 @@ class MainActivity : TauriActivity() {{
   private fun sendClipboardImageUri(uri: Uri) {{
     thread(start = true, name = "rc-gboard-paste") {{
       try {{
-        val mime = contentResolver.getType(uri) ?: "image/png"
-        val ext = when {{
-          mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
-          mime.contains("webp") -> "webp"
-          mime.contains("gif") -> "gif"
-          else -> "png"
+        // Always decode via BitmapFactory and re-encode as standard PNG so WebP/HEIC/JPEG
+        // from Gboard or Samsung Gallery are 100% valid PNG media on Windows!
+        val bmp: Bitmap? = contentResolver.openInputStream(uri)?.use {{ input ->
+          BitmapFactory.decodeStream(input)
         }}
-        val fileName = "gboard-${{System.currentTimeMillis()}}.$ext"
-        val bytes = contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
-        if (bytes != null && bytes.isNotEmpty() && bytes.size <= 15 * 1024 * 1024) {{
-          val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-          val safeMime = mime.replace("'", "")
-          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','$safeMime','$b64')")
+        val pngBytes: ByteArray? = if (bmp != null) {{
+          val baos = ByteArrayOutputStream()
+          bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+          bmp.recycle()
+          baos.toByteArray()
+        }} else {{
+          contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
+        }}
+        val fileName = "gboard-${{System.currentTimeMillis()}}.png"
+        if (pngBytes != null && pngBytes.isNotEmpty() && pngBytes.size <= 15 * 1024 * 1024) {{
+          val b64 = Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','image/png','$b64')")
+        }} else {{
+          runOnUiThread {{
+            Toast.makeText(this@MainActivity, "Imagen vacía o demasiado grande", Toast.LENGTH_SHORT).show()
+          }}
         }}
       }} catch (_: Exception) {{
         runOnUiThread {{
