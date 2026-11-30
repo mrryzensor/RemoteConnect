@@ -4,6 +4,7 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Minus,
   Phone,
   PhoneOff,
   Send,
@@ -320,15 +321,13 @@ export function HostSessionWidget() {
               </button>
             </>
           )}
-          {!isConnected && (
-            <button
-              className="host-widget-close"
-              onClick={() => void hideWidgetWindow()}
-              title="Ocultar widget"
-            >
-              <X size={13} />
-            </button>
-          )}
+          <button
+            className="host-widget-close"
+            onClick={() => void hideWidgetWindow()}
+            title="Ocultar widget (la conexión continúa activa; reabrir desde el System Tray)"
+          >
+            {isConnected ? <Minus size={13} /> : <X size={13} />}
+          </button>
         </div>
       </div>
 

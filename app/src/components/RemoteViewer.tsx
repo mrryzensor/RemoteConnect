@@ -147,17 +147,21 @@ export function RemoteViewer({
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
 
   const clampPan = (z: number, px: number, py: number) => {
-    if (z <= 1.01) return { x: 0, y: 0 };
+    const imeH = androidImeHeightRef.current;
+    if (z <= 1.01 && imeH <= 0) return { x: 0, y: 0 };
     const baseW = fitSizeRef.current?.width || stageRef.current?.clientWidth || 800;
     const baseH = fitSizeRef.current?.height || stageRef.current?.clientHeight || 450;
     const stageW = stageRef.current?.clientWidth || baseW;
     const stageH = stageRef.current?.clientHeight || baseH;
     const maxPanX = Math.max(0, (baseW * z - stageW) / 2);
-    const extraBottom = baseH * z > stageH ? 14 : 0;
-    const maxPanY = Math.max(0, (baseH * z - stageH) / 2 + extraBottom);
+    const baseMaxPanY = Math.max(0, (baseH * z - stageH) / 2);
+    // When Android soft keyboard (IME) overlays the bottom of the stage, allow panning further up
+    // (more negative panY) by the exact keyboard height so the remote bottom/taskbar clears Gboard!
+    const minPanY = -(baseMaxPanY + imeH + (baseH * z > stageH - imeH ? 14 : 0));
+    const maxPanY = baseMaxPanY;
     return {
       x: Math.max(-maxPanX, Math.min(maxPanX, px)),
-      y: Math.max(-maxPanY, Math.min(maxPanY, py)),
+      y: Math.max(minPanY, Math.min(maxPanY, py)),
     };
   };
 
@@ -187,6 +191,7 @@ export function RemoteViewer({
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null);
   const fitSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [androidImeOpen, setAndroidImeOpen] = useState<boolean>(false);
+  const androidImeHeightRef = useRef<number>(0);
 
   const recomputeFitSize = () => {
     const stage = stageRef.current;
@@ -547,13 +552,21 @@ export function RemoteViewer({
     const w = window as unknown as {
       __onAndroidMicPcm?: (b64: string) => void;
       __onAndroidImagePaste?: (fileName: string, mimeType: string, b64: string) => void;
-      __onAndroidImeVisible?: (visible: boolean) => void;
+      __onAndroidImeVisible?: (visible: boolean, imeDp?: number) => void;
     };
-    w.__onAndroidImeVisible = (visible: boolean) => {
+    w.__onAndroidImeVisible = (visible: boolean, imeDp?: number) => {
       const open = Boolean(visible);
+      const h = open ? Math.max(0, Math.round(Number(imeDp) || 0)) : 0;
+      androidImeHeightRef.current = h;
       setAndroidImeOpen(open);
       if (open) {
         setShowSpecialKeys(false);
+      } else {
+        // Re-clamp pan smoothly when keyboard closes
+        const clamped = clampPan(zoomRef.current, panRef.current.x, panRef.current.y);
+        panRef.current = clamped;
+        applyTransformDom(zoomRef.current, clamped.x, clamped.y);
+        setPan(clamped);
       }
     };
     w.__onAndroidMicPcm = (b64: string) => {
@@ -1165,19 +1178,21 @@ export function RemoteViewer({
         cursorElRef.current.style.top = `${ny * 100}%`;
       }
 
-      // Edge-push pan when zoomed: keep viewport completely still while cursor moves inside
-      // the visible area, and only pan once the cursor reaches the edges/corners of the screen.
-      if (zoomRef.current > 1.02) {
+      // Edge-push pan when zoomed (or when Android keyboard covers bottom): keep viewport still
+      // while cursor moves inside visible area, and push smoothly once cursor reaches edges/keyboard.
+      if (zoomRef.current > 1.02 || androidImeHeightRef.current > 0) {
         const z = zoomRef.current;
         const curPan = panRef.current;
         const stageW = stageRef.current?.clientWidth || baseW;
         const stageH = stageRef.current?.clientHeight || baseH;
+        const imeH = androidImeHeightRef.current;
         const halfVisW = stageW / 2;
-        const halfVisH = stageH / 2;
+        const visH = Math.max(80, stageH - imeH);
         const marginX = Math.min(28, halfVisW * 0.12);
-        const marginY = Math.min(28, halfVisH * 0.12);
+        const marginY = Math.min(24, (visH / 2) * 0.14);
         const limitX = Math.max(0, halfVisW - marginX);
-        const limitY = Math.max(0, halfVisH - marginY);
+        const visTop = -stageH / 2 + marginY;
+        const visBottom = stageH / 2 - imeH - marginY;
 
         const cursorOffsetX = (nx - 0.5) * baseW * z + curPan.x;
         const cursorOffsetY = (ny - 0.5) * baseH * z + curPan.y;
@@ -1189,10 +1204,10 @@ export function RemoteViewer({
         } else if (cursorOffsetX < -limitX) {
           rawPanX += -limitX - cursorOffsetX;
         }
-        if (cursorOffsetY > limitY) {
-          rawPanY -= cursorOffsetY - limitY;
-        } else if (cursorOffsetY < -limitY) {
-          rawPanY += -limitY - cursorOffsetY;
+        if (cursorOffsetY > visBottom) {
+          rawPanY -= cursorOffsetY - visBottom;
+        } else if (cursorOffsetY < visTop) {
+          rawPanY += visTop - cursorOffsetY;
         }
 
         const nextPan = clampPan(z, rawPanX, rawPanY);

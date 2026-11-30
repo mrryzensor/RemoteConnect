@@ -180,10 +180,16 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
     webView.addJavascriptInterface(AndroidClipboardBridge(), "AndroidClipboard")
 
-    // Notify JS whether Android soft keyboard (IME) is visible so special-keys dock auto-hides
+    // Notify JS of Android soft keyboard (IME) visibility & exact height in CSS dp
+    // so special-keys dock auto-hides and pan bounds pull the bottom desktop above Gboard!
     ViewCompat.setOnApplyWindowInsetsListener(webView) {{ v, insets ->
       val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-      evalJs("window.__onAndroidImeVisible && window.__onAndroidImeVisible($imeVisible)")
+      val imePx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+      val navPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+      val effectivePx = if (imeVisible) (imePx - navPx).coerceAtLeast(0) else 0
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      val imeDp = (effectivePx / density).toInt()
+      evalJs("window.__onAndroidImeVisible && window.__onAndroidImeVisible($imeVisible, $imeDp)")
       ViewCompat.onApplyWindowInsets(v, insets)
     }}
 
