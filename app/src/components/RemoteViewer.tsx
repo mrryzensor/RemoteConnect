@@ -160,6 +160,8 @@ export function RemoteViewer({
     altGr: boolean;
   }>({ ctrl: false, shift: false, win: false, alt: false, altGr: false });
   const mobileInputRef = useRef<HTMLDivElement>(null);
+  const lastSentMobileTextRef = useRef<string>("");
+  const mobileComposingRef = useRef<boolean>(false);
   const [_virtualCursor, setVirtualCursor] = useState<{ x: number; y: number }>({
     x: 0.5,
     y: 0.5,
@@ -1358,13 +1360,13 @@ export function RemoteViewer({
     releaseAllStickyMods();
   };
 
-  const handleMobileTextInput = (e: React.FormEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
+  const syncMobileTextBuffer = (el: HTMLDivElement) => {
     // If Gboard inserted an <img> directly into contentEditable, convert & paste it to the remote PC
     const embeddedImg = el.querySelector("img");
     if (embeddedImg && embeddedImg.src && permissions.allow_file_transfer && permissions.allow_clipboard) {
       const src = embeddedImg.src;
       el.innerHTML = "";
+      lastSentMobileTextRef.current = "";
       void fetch(src)
         .then((r) => r.blob())
         .then(async (blob) => {
@@ -1385,12 +1387,33 @@ export function RemoteViewer({
       return;
     }
 
-    const val = el.textContent || "";
-    el.innerHTML = "";
-    if (!val || !permissions.allow_input) return;
+    const nextStr = (el.textContent || "").replace(/\u00a0/g, " ");
+    if (!permissions.allow_input) {
+      el.textContent = "";
+      lastSentMobileTextRef.current = "";
+      return;
+    }
+
+    const prevChars = Array.from(lastSentMobileTextRef.current);
+    const nextChars = Array.from(nextStr);
+
+    let prefix = 0;
+    const minLen = Math.min(prevChars.length, nextChars.length);
+    while (prefix < minLen && prevChars[prefix] === nextChars[prefix]) {
+      prefix++;
+    }
+
+    const deleteCount = prevChars.length - prefix;
+    const addedChars = nextChars.slice(prefix);
+
+    // Erase ONLY the suffix replaced by Android autocorrect / swipe / backspace
+    for (let i = 0; i < deleteCount; i++) {
+      tapSpecialKey("Backspace", "Backspace");
+    }
+
     const hasMod =
       stickyMods.ctrl || stickyMods.alt || stickyMods.win || stickyMods.altGr;
-    for (const ch of val) {
+    for (const ch of addedChars) {
       if (hasMod && /^[a-zA-Z]$/.test(ch)) {
         const upper = ch.toUpperCase();
         clientRef.current?.sendKeyEvent(`Key${upper}`, ch.toLowerCase(), true);
@@ -1403,13 +1426,46 @@ export function RemoteViewer({
         clientRef.current?.sendKeyEvent("", ch, false);
       }
     }
-    releaseAllStickyMods();
+
+    if (addedChars.length > 0 && hasMod) {
+      releaseAllStickyMods();
+    }
+
+    lastSentMobileTextRef.current = nextStr;
+
+    // Reset the hidden IME buffer ONLY once a word finishes (space/punctuation) and composition ended,
+    // so Gboard autocorrect replaces the active word cleanly instead of duplicating it!
+    const finishedWord =
+      !mobileComposingRef.current &&
+      (hasMod ||
+        nextChars.length >= 28 ||
+        (nextStr.length > 0 && /[\s.,;:!?()[\]{}\n]$/.test(nextStr)));
+    if (finishedWord) {
+      el.textContent = "";
+      lastSentMobileTextRef.current = "";
+    }
+  };
+
+  const handleMobileTextInput = (e: React.FormEvent<HTMLDivElement>) => {
+    syncMobileTextBuffer(e.currentTarget);
   };
 
   const handleMobileInputKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!permissions.allow_input) return;
-    if (e.key === "Backspace" || e.key === "Enter" || e.key === "Tab") {
+    if (e.key === "Backspace") {
+      const currentText = (e.currentTarget.textContent || "").replace(/\u00a0/g, " ");
+      if (currentText.length === 0 && lastSentMobileTextRef.current.length === 0) {
+        e.preventDefault();
+        tapSpecialKey("Backspace", "Backspace");
+      }
+      // If buffer is non-empty, let onInput compute the exact Backspace diff (prevents double-delete)
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
+      e.currentTarget.textContent = "";
+      lastSentMobileTextRef.current = "";
+      mobileComposingRef.current = false;
       tapSpecialKey(e.key, e.key);
     }
   };
@@ -2129,6 +2185,18 @@ export function RemoteViewer({
           className="mobile-kbd-input"
           spellCheck={false}
           onInput={handleMobileTextInput}
+          onCompositionStart={() => {
+            mobileComposingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            mobileComposingRef.current = false;
+            syncMobileTextBuffer(e.currentTarget);
+          }}
+          onBlur={(e) => {
+            e.currentTarget.textContent = "";
+            lastSentMobileTextRef.current = "";
+            mobileComposingRef.current = false;
+          }}
           onKeyDown={handleMobileInputKeyDown}
           onPaste={handleMobilePaste}
           role="textbox"

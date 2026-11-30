@@ -1679,6 +1679,11 @@ body.widget-transparent #root {
   background: rgba(2, 6, 23, 0.45);
 }
 
+.host-widget-chat.top {
+  border-top: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
 .host-widget-chat-list,
 .viewer-chat-list {
   flex: 1;

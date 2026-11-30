@@ -75,6 +75,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         show_pin: bool,
         target_id_input: String,
         target_pin_input: String,
+        remember_password: bool,
         device_query: String,
 
         // Agent bridge
@@ -135,6 +136,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 show_pin: true,
                 target_id_input: String::new(),
                 target_pin_input: String::new(),
+                remember_password: true,
                 device_query: String::new(),
                 agent: None,
                 shared,
@@ -761,9 +763,35 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     .clicked()
                                 {
                                     let id = self.target_id_input.clone();
+                                    let clean_id: String =
+                                        id.chars().filter(|c| c.is_alphanumeric()).collect();
+                                    let pw = self.target_pin_input.trim().to_string();
+                                    if !clean_id.is_empty() && self.remember_password && !pw.is_empty() {
+                                        if let Some(existing) = self
+                                            .cfg
+                                            .saved_devices
+                                            .iter_mut()
+                                            .find(|d| d.id == clean_id)
+                                        {
+                                            existing.pin = Some(pw);
+                                        } else {
+                                            self.cfg.saved_devices.push(SavedDevice {
+                                                id: clean_id.clone(),
+                                                name: format_id(&clean_id),
+                                                pin: Some(pw),
+                                                notes: None,
+                                            });
+                                        }
+                                        self.cfg.save();
+                                    }
                                     self.launch_web_viewer(Some(&id));
                                 }
                             });
+                            ui.add_space(6.0);
+                            ui.checkbox(
+                                &mut self.remember_password,
+                                "Recordar contraseña para este equipo (conexión directa)",
+                            );
                         });
 
                         ui.add_space(20.0);
@@ -1312,8 +1340,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1160.0, 740.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([1100.0, 680.0])
+            .with_min_inner_size([760.0, 500.0])
             .with_title("RemoteConnect")
             .with_visible(!start_in_background),
         ..Default::default()

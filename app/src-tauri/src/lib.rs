@@ -639,8 +639,46 @@ fn hide_host_widget(app: &AppHandle) {
 fn hide_host_widget(_app: &AppHandle) {}
 
 #[cfg(not(target_os = "android"))]
+fn fit_main_window_to_screen(win: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = win.current_monitor() else {
+        return;
+    };
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor().max(0.5);
+    let max_w_px = (work.size.width as i32 - (20.0 * scale) as i32).max((640.0 * scale) as i32);
+    let max_h_px = (work.size.height as i32 - (20.0 * scale) as i32).max((460.0 * scale) as i32);
+
+    let cur_size = win.outer_size().unwrap_or(tauri::PhysicalSize::new(
+        (1160.0 * scale) as u32,
+        (720.0 * scale) as u32,
+    ));
+    let target_w_px = (cur_size.width as i32).min(max_w_px);
+    let target_h_px = (cur_size.height as i32).min(max_h_px);
+
+    if target_w_px != cur_size.width as i32 || target_h_px != cur_size.height as i32 {
+        let _ = win.set_size(tauri::LogicalSize::new(
+            (target_w_px as f64) / scale,
+            (target_h_px as f64) / scale,
+        ));
+    }
+
+    let cur_pos = win.outer_position().unwrap_or(work.position);
+    let min_x = work.position.x + (8.0 * scale) as i32;
+    let min_y = work.position.y + (8.0 * scale) as i32;
+    let max_x = (work.position.x + work.size.width as i32 - target_w_px - (8.0 * scale) as i32).max(min_x);
+    let max_y = (work.position.y + work.size.height as i32 - target_h_px - (8.0 * scale) as i32).max(min_y);
+
+    let clamped_x = cur_pos.x.clamp(min_x, max_x);
+    let clamped_y = cur_pos.y.clamp(min_y, max_y);
+    if clamped_x != cur_pos.x || clamped_y != cur_pos.y {
+        let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 fn reveal_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        fit_main_window_to_screen(&win);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -739,6 +777,32 @@ fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
                         viewer_name: viewer_name.clone(),
                     });
                 }
+                // Security: auto-rotate temporary 6-digit PIN on every connection while
+                // preserving the user's permanent custom password for direct connect!
+                let updated_cfg = {
+                    let mut cfg = st.config.lock().unwrap();
+                    if st.agent.lock().unwrap().is_some() {
+                        let new_pin = generate_pin();
+                        cfg.pin = new_pin.clone();
+                        cfg.save();
+                        if let Some(h) = st.agent.lock().unwrap().as_ref() {
+                            h.update_access(
+                                new_pin,
+                                cfg.pin_enabled,
+                                cfg.custom_password.clone(),
+                                cfg.custom_password_enabled,
+                                cfg.default_permissions,
+                            );
+                        }
+                    } else {
+                        // Headless service already rotated & saved config.json — reload it
+                        let latest = AppConfig::load_or_create();
+                        cfg.pin = latest.pin;
+                    }
+                    cfg.clone()
+                };
+                let _ = app_handle.emit("config-updated", &updated_cfg);
+
                 let show_widget = st.config.lock().unwrap().preferences.show_host_widget;
                 if !st.viewer_active.load(Ordering::Relaxed) {
                     if let Some(main_win) = app_handle.get_webview_window("main") {
@@ -1330,15 +1394,57 @@ fn hide_widget_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn resize_widget_window(app: AppHandle, width: f64, height: f64) {
+fn resize_widget_window(app: AppHandle, width: f64, height: f64) -> String {
     #[cfg(not(target_os = "android"))]
     if let Some(win) = app.get_webview_window("host-widget") {
-        let _ = win.set_size(tauri::LogicalSize::new(width.clamp(220.0, 520.0), height.clamp(38.0, 520.0)));
+        let new_w = width.clamp(220.0, 520.0);
+        let new_h = height.clamp(38.0, 520.0);
+        let scale = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor().max(0.5))
+            .unwrap_or(1.0);
+        let old_pos = win.outer_position().ok();
+        let old_size = win.outer_size().ok();
+        let work_opt = win.current_monitor().ok().flatten().map(|m| *m.work_area());
+
+        let mut dir = "up".to_string();
+        if let (Some(pos), Some(sz), Some(work)) = (old_pos, old_size, work_opt) {
+            let new_w_px = (new_w * scale).round() as i32;
+            let new_h_px = (new_h * scale).round() as i32;
+            let old_h_px = sz.height as i32;
+            let center_y = pos.y + old_h_px / 2;
+            let mon_mid_y = work.position.y + (work.size.height as i32) / 2;
+
+            let min_x = work.position.x + (8.0 * scale) as i32;
+            let min_y = work.position.y + (8.0 * scale) as i32;
+            let max_x = (work.position.x + work.size.width as i32 - new_w_px - (8.0 * scale) as i32).max(min_x);
+            let max_y = (work.position.y + work.size.height as i32 - new_h_px - (8.0 * scale) as i32).max(min_y);
+
+            let next_y = if center_y > mon_mid_y {
+                // Widget is in the bottom half -> anchor bottom edge, expand UPWARD!
+                dir = "up".into();
+                (pos.y + old_h_px - new_h_px).clamp(min_y, max_y)
+            } else {
+                // Widget is in the top half -> anchor top edge, expand DOWNWARD!
+                dir = "down".into();
+                pos.y.clamp(min_y, max_y)
+            };
+            let next_x = pos.x.clamp(min_x, max_x);
+
+            let _ = win.set_size(tauri::LogicalSize::new(new_w, new_h));
+            let _ = win.set_position(PhysicalPosition::new(next_x, next_y));
+        } else {
+            let _ = win.set_size(tauri::LogicalSize::new(new_w, new_h));
+        }
+        return dir;
     }
     #[cfg(target_os = "android")]
     {
         let _ = (app, width, height);
     }
+    "up".into()
 }
 
 #[tauri::command]
@@ -1801,6 +1907,19 @@ pub fn run() {
                                     let mut list = active_list.lock().unwrap();
                                     list.retain(|(s, _)| s != session_id);
                                     list.push((session_id.clone(), viewer_name.clone()));
+                                    drop(list);
+                                    // Security: auto-rotate temporary 6-digit PIN on every connection
+                                    // while keeping permanent custom_password intact for direct connect!
+                                    let new_pin = generate_pin();
+                                    cfg.pin = new_pin.clone();
+                                    cfg.save();
+                                    handle.update_access(
+                                        new_pin,
+                                        cfg.pin_enabled,
+                                        cfg.custom_password.clone(),
+                                        cfg.custom_password_enabled,
+                                        cfg.default_permissions,
+                                    );
                                 }
                                 AgentEvent::SessionEnded { session_id, .. } => {
                                     active_list.lock().unwrap().retain(|(s, _)| s != session_id);

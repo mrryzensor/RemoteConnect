@@ -45,6 +45,7 @@ import {
   installWindowsUpdate,
   isTauriEnv,
   onAgentEvent,
+  onConfigUpdated,
   regeneratePin,
   removeDevice,
   respondIncomingRequest,
@@ -102,6 +103,7 @@ function MainApp() {
   const [refreshingStatuses, setRefreshingStatuses] = useState(false);
   const [targetIdInput, setTargetIdInput] = useState("");
   const [targetPinInput, setTargetPinInput] = useState("");
+  const [rememberPassword, setRememberPassword] = useState(true);
   const [showTargetPin, setShowTargetPin] = useState(false);
   const [showLocalPin, setShowLocalPin] = useState(true);
   const [copiedField, setCopiedField] = useState<"id" | "pin" | null>(null);
@@ -256,6 +258,12 @@ function MainApp() {
     })();
 
     let unlisten: (() => void) | undefined;
+    let unlistenCfg: (() => void) | undefined;
+    void onConfigUpdated((updated) => {
+      setConfig(updated);
+    }).then((fn) => {
+      unlistenCfg = fn;
+    });
     void onAgentEvent((ev) => {
       switch (ev.event) {
         case "connecting":
@@ -299,6 +307,7 @@ function MainApp() {
 
     return () => {
       unlisten?.();
+      unlistenCfg?.();
     };
   }, []);
 
@@ -488,13 +497,35 @@ function MainApp() {
     );
   }
 
-  const startConnection = (rawId: string, pin?: string) => {
+  const startConnection = (rawId: string, pin?: string, fromQuickForm = false) => {
     const clean = normalizeDeviceId(rawId);
     if (!clean) {
       notify("Ingresa un ID de dispositivo válido");
       return;
     }
     const existingSaved = config.saved_devices.find((d) => d.id === clean);
+    const trimmedPin = pin?.trim() || "";
+    if (fromQuickForm) {
+      if (rememberPassword && trimmedPin.length > 0) {
+        void saveDevice({
+          id: clean,
+          name: existingSaved?.name || formatDeviceId(clean),
+          pin: trimmedPin,
+          notes: existingSaved?.notes || null,
+        }).then((updated) =>
+          setConfig((prev) => (prev ? { ...prev, saved_devices: updated } : prev))
+        );
+      } else if (!rememberPassword && existingSaved?.pin) {
+        void saveDevice({
+          id: clean,
+          name: existingSaved.name,
+          pin: null,
+          notes: existingSaved.notes || null,
+        }).then((updated) =>
+          setConfig((prev) => (prev ? { ...prev, saved_devices: updated } : prev))
+        );
+      }
+    }
     setViewerTabs((prev) => {
       if (prev.some((t) => t.id === clean)) {
         return prev;
@@ -505,7 +536,7 @@ function MainApp() {
           id: clean,
           targetDeviceId: clean,
           label: existingSaved?.name || formatDeviceId(clean),
-          pin,
+          pin: trimmedPin || undefined,
         },
       ];
     });
@@ -1083,7 +1114,7 @@ function MainApp() {
               className="connect-form"
               onSubmit={(e) => {
                 e.preventDefault();
-                startConnection(targetIdInput, targetPinInput);
+                startConnection(targetIdInput, targetPinInput, true);
               }}
             >
               <div className="input-with-icon">
@@ -1091,7 +1122,16 @@ function MainApp() {
                 <input
                   placeholder="ID del dispositivo (ej. 482 910 374)"
                   value={targetIdInput}
-                  onChange={(e) => setTargetIdInput(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setTargetIdInput(nextVal);
+                    const clean = normalizeDeviceId(nextVal);
+                    const match = config.saved_devices.find((d) => d.id === clean);
+                    if (match?.pin) {
+                      setTargetPinInput(match.pin);
+                      setRememberPassword(true);
+                    }
+                  }}
                 />
               </div>
 
@@ -1119,6 +1159,25 @@ function MainApp() {
                 Conectar
               </button>
             </form>
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 7,
+                marginTop: 10,
+                fontSize: 12.5,
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={rememberPassword}
+                onChange={(e) => setRememberPassword(e.target.checked)}
+                style={{ width: 15, height: 15, accentColor: "var(--accent)", cursor: "pointer" }}
+              />
+              Recordar contraseña para este equipo (conexión directa)
+            </label>
           </section>
 
           <section>

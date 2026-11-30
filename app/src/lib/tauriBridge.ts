@@ -208,10 +208,15 @@ export async function hideWidgetWindow(): Promise<void> {
   }
 }
 
-export async function resizeWidgetWindow(width: number, height: number): Promise<void> {
+export async function resizeWidgetWindow(
+  width: number,
+  height: number
+): Promise<"up" | "down"> {
   if (isTauriEnv()) {
-    await invoke("resize_widget_window", { width, height }).catch(() => {});
+    const dir = await invoke<string>("resize_widget_window", { width, height }).catch(() => "up");
+    return dir === "down" ? "down" : "up";
   }
+  return "up";
 }
 
 export async function voiceCallControl(
@@ -265,6 +270,15 @@ export async function onPreferencesUpdated(
 ): Promise<() => void> {
   if (isTauriEnv()) {
     return listen<UserPreferences>("preferences-updated", (event) => cb(event.payload));
+  }
+  return () => {};
+}
+
+export async function onConfigUpdated(
+  cb: (cfg: AppConfig) => void
+): Promise<() => void> {
+  if (isTauriEnv()) {
+    return listen<AppConfig>("config-updated", (event) => cb(event.payload));
   }
   return () => {};
 }

@@ -40,6 +40,7 @@ export function HostSessionWidget() {
 
   // Optional P2P chat drawer state
   const [chatOpen, setChatOpen] = useState(false);
+  const [chatDirection, setChatDirection] = useState<"up" | "down">("up");
   const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [unreadChat, setUnreadChat] = useState(0);
@@ -51,7 +52,7 @@ export function HostSessionWidget() {
     if (chatOpen) setUnreadChat(0);
     const w = prefs.widget_compact ? 310 : 378;
     const h = chatOpen ? 340 : prefs.widget_compact ? 40 : 46;
-    void resizeWidgetWindow(w, h);
+    void resizeWidgetWindow(w, h).then((dir) => setChatDirection(dir));
   }, [chatOpen, prefs.widget_compact]);
 
   useEffect(() => {
@@ -203,6 +204,40 @@ export function HostSessionWidget() {
   const radius = Math.max(0, Math.min(24, prefs.widget_border_radius ?? 12));
   const opacity = Math.max(0.35, Math.min(1, (prefs.widget_opacity ?? 92) / 100));
 
+  const chatPanel = chatOpen && isConnected && (
+    <div className={`host-widget-chat ${chatDirection === "up" ? "top" : ""}`}>
+      <div className="host-widget-chat-list">
+        {chatMessages.length === 0 ? (
+          <div className="host-widget-chat-empty">
+            Chat cifrado P2P directo con {current?.viewer_name}
+          </div>
+        ) : (
+          chatMessages.map((m) => (
+            <div
+              key={m.id}
+              className={`host-widget-chat-msg ${m.isSelf ? "self" : "remote"}`}
+            >
+              <div className="host-widget-chat-sender">{m.sender}</div>
+              <div>{m.text}</div>
+            </div>
+          ))
+        )}
+        <div ref={chatEndRef} />
+      </div>
+      <form className="host-widget-chat-form" onSubmit={handleSendChat}>
+        <input
+          type="text"
+          value={chatInput}
+          onChange={(e) => setChatInput(e.target.value)}
+          placeholder="Escribe un mensaje..."
+        />
+        <button type="submit" title="Enviar">
+          <Send size={13} />
+        </button>
+      </form>
+    </div>
+  );
+
   return (
     <div
       className={`host-widget-shell ${prefs.widget_compact ? "compact" : ""}`}
@@ -211,6 +246,8 @@ export function HostSessionWidget() {
         background: `rgba(15, 23, 42, ${opacity.toFixed(2)})`,
       }}
     >
+      {chatDirection === "up" && chatPanel}
+
       <div className="host-widget-bar" data-tauri-drag-region>
         <div className="host-widget-info" data-tauri-drag-region>
           <span className={`host-widget-dot ${isConnected ? "connected" : "disconnected"}`} />
@@ -290,39 +327,7 @@ export function HostSessionWidget() {
         </div>
       </div>
 
-      {chatOpen && isConnected && (
-        <div className="host-widget-chat">
-          <div className="host-widget-chat-list">
-            {chatMessages.length === 0 ? (
-              <div className="host-widget-chat-empty">
-                Chat cifrado P2P directo con {current?.viewer_name}
-              </div>
-            ) : (
-              chatMessages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`host-widget-chat-msg ${m.isSelf ? "self" : "remote"}`}
-                >
-                  <div className="host-widget-chat-sender">{m.sender}</div>
-                  <div>{m.text}</div>
-                </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
-          </div>
-          <form className="host-widget-chat-form" onSubmit={handleSendChat}>
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Escribe un mensaje..."
-            />
-            <button type="submit" title="Enviar">
-              <Send size={13} />
-            </button>
-          </form>
-        </div>
-      )}
+      {chatDirection === "down" && chatPanel}
     </div>
   );
 }
