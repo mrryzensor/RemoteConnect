@@ -180,15 +180,10 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
     webView.addJavascriptInterface(AndroidClipboardBridge(), "AndroidClipboard")
 
-    // Report exact Android soft keyboard (IME) height in CSS dp so the viewer
-    // never lets the bottom of the remote desktop hide behind Gboard (Android 15 edge-to-edge).
+    // Notify JS whether Android soft keyboard (IME) is visible so special-keys dock auto-hides
     ViewCompat.setOnApplyWindowInsetsListener(webView) {{ v, insets ->
-      val imePx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-      val navPx = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-      val effectivePx = (imePx - navPx).coerceAtLeast(0)
-      val density = resources.displayMetrics.density.coerceAtLeast(1f)
-      val imeDp = (effectivePx / density).toInt()
-      evalJs("window.__onAndroidImeHeight && window.__onAndroidImeHeight($imeDp)")
+      val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+      evalJs("window.__onAndroidImeVisible && window.__onAndroidImeVisible($imeVisible)")
       ViewCompat.onApplyWindowInsets(v, insets)
     }}
 
@@ -591,23 +586,34 @@ class MainActivity : TauriActivity() {{
   private fun sendClipboardImageUri(uri: Uri) {{
     thread(start = true, name = "rc-gboard-paste") {{
       try {{
-        // Always decode via BitmapFactory and re-encode as standard PNG so WebP/HEIC/JPEG
-        // from Gboard or Samsung Gallery are 100% valid PNG media on Windows!
-        val bmp: Bitmap? = contentResolver.openInputStream(uri)?.use {{ input ->
+        // Decode via BitmapFactory, cap resolution to 1920px, and encode as clean JPEG (fast & 100% valid!)
+        var bmp: Bitmap? = contentResolver.openInputStream(uri)?.use {{ input ->
           BitmapFactory.decodeStream(input)
         }}
-        val pngBytes: ByteArray? = if (bmp != null) {{
+        val imgBytes: ByteArray? = if (bmp != null) {{
+          val maxDim = maxOf(bmp.width, bmp.height)
+          if (maxDim > 1920) {{
+            val scale = 1920f / maxDim.toFloat()
+            val scaled = Bitmap.createScaledBitmap(
+              bmp,
+              (bmp.width * scale).toInt().coerceAtLeast(1),
+              (bmp.height * scale).toInt().coerceAtLeast(1),
+              true
+            )
+            if (scaled != bmp) bmp.recycle()
+            bmp = scaled
+          }}
           val baos = ByteArrayOutputStream()
-          bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+          bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos)
           bmp.recycle()
           baos.toByteArray()
         }} else {{
           contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
         }}
-        val fileName = "gboard-${{System.currentTimeMillis()}}.png"
-        if (pngBytes != null && pngBytes.isNotEmpty() && pngBytes.size <= 15 * 1024 * 1024) {{
-          val b64 = Base64.encodeToString(pngBytes, Base64.NO_WRAP)
-          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','image/png','$b64')")
+        val fileName = "gboard-${{System.currentTimeMillis()}}.jpg"
+        if (imgBytes != null && imgBytes.isNotEmpty() && imgBytes.size <= 10 * 1024 * 1024) {{
+          val b64 = Base64.encodeToString(imgBytes, Base64.NO_WRAP)
+          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','image/jpeg','$b64')")
         }} else {{
           runOnUiThread {{
             Toast.makeText(this@MainActivity, "Imagen vacía o demasiado grande", Toast.LENGTH_SHORT).show()

@@ -186,8 +186,7 @@ export function RemoteViewer({
   const videoSizeRef = useRef<{ w: number; h: number }>({ w: 1920, h: 1080 });
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null);
   const fitSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const [imeHeight, setImeHeight] = useState<number>(0);
-  const imeHeightRef = useRef<number>(0);
+  const [androidImeOpen, setAndroidImeOpen] = useState<boolean>(false);
 
   const recomputeFitSize = () => {
     const stage = stageRef.current;
@@ -548,25 +547,15 @@ export function RemoteViewer({
     const w = window as unknown as {
       __onAndroidMicPcm?: (b64: string) => void;
       __onAndroidImagePaste?: (fileName: string, mimeType: string, b64: string) => void;
-      __onAndroidImeHeight?: (dp: number) => void;
+      __onAndroidImeVisible?: (visible: boolean) => void;
     };
-    w.__onAndroidImeHeight = (dp: number) => {
-      const clean = Math.max(0, Math.round(Number(dp) || 0));
-      imeHeightRef.current = clean;
-      setImeHeight(clean);
-    };
-    const onVisualViewportResize = () => {
-      if (!window.visualViewport) return;
-      const diff = Math.max(0, Math.round(window.innerHeight - window.visualViewport.height));
-      if (diff > 80) {
-        imeHeightRef.current = diff;
-        setImeHeight(diff);
-      } else if (diff < 30 && imeHeightRef.current > 0) {
-        imeHeightRef.current = 0;
-        setImeHeight(0);
+    w.__onAndroidImeVisible = (visible: boolean) => {
+      const open = Boolean(visible);
+      setAndroidImeOpen(open);
+      if (open) {
+        setShowSpecialKeys(false);
       }
     };
-    window.visualViewport?.addEventListener("resize", onVisualViewportResize);
     w.__onAndroidMicPcm = (b64: string) => {
       if (!voiceCallActiveRef.current) return;
       clientRef.current?.sendVoicePcm(16000, 1, base64ToBytes(b64));
@@ -587,10 +576,9 @@ export function RemoteViewer({
 
     return () => {
       unlistenMic?.();
-      window.visualViewport?.removeEventListener("resize", onVisualViewportResize);
       delete w.__onAndroidMicPcm;
       delete w.__onAndroidImagePaste;
-      delete w.__onAndroidImeHeight;
+      delete w.__onAndroidImeVisible;
       if (voiceCallActiveRef.current) {
         voiceCallActiveRef.current = false;
         void stopViewerMic();
@@ -1702,7 +1690,6 @@ export function RemoteViewer({
       className={`viewer-shell ${isFullscreen ? "fullscreen" : ""} ${
         isFullscreen && toolbarRevealed ? "toolbar-revealed" : ""
       }`}
-      style={imeHeight > 0 ? { paddingBottom: `${imeHeight}px` } : undefined}
     >
       {isFullscreen && !toolbarRevealed && (
         <div
@@ -2376,12 +2363,15 @@ export function RemoteViewer({
         />
       )}
 
-      {showSpecialKeys && permissions.allow_input && (
+      {showSpecialKeys && !androidImeOpen && permissions.allow_input && (
         <div className="special-keys-dock">
           <div className="special-keys-row">
             <button
               className="skey-btn accent"
-              onClick={() => mobileInputRef.current?.focus({ preventScroll: true })}
+              onClick={() => {
+                setShowSpecialKeys(false);
+                mobileInputRef.current?.focus({ preventScroll: true });
+              }}
             >
               ⌨ Teclado
             </button>

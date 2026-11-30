@@ -1144,7 +1144,7 @@ export class RemoteViewerClient {
 
   async pasteFileToHost(file: File, pasteAfterReceive: boolean) {
     const transferId = crypto.randomUUID();
-    const chunkSize = 128 * 1024;
+    const chunkSize = 32 * 1024;
     const totalSize = file.size;
     let offset = 0;
 
@@ -1163,6 +1163,9 @@ export class RemoteViewerClient {
     }
 
     while (offset < totalSize) {
+      while (this.rtcControlDc && this.rtcControlDc.bufferedAmount > 128 * 1024) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
       const slice = file.slice(offset, offset + chunkSize);
       const buf = new Uint8Array(await slice.arrayBuffer());
       const isLast = offset + buf.length >= totalSize;
