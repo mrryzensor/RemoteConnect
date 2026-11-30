@@ -213,6 +213,8 @@ export function RemoteViewer({
   const [retryPin, setRetryPin] = useState(pin || "");
   const [showRetryPin, setShowRetryPin] = useState(false);
   const [rememberRetryPin, setRememberRetryPin] = useState(true);
+  const activePinRef = useRef<string | undefined>(pin);
+  const rememberPinRef = useRef<boolean>(true);
   const [hostName, setHostName] = useState(targetDeviceId);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [permissions, setPermissions] = useState<SessionPermissions>({
@@ -295,7 +297,7 @@ export function RemoteViewer({
         void onConnectedRef.current?.({
           deviceId: targetDeviceId,
           hostName: info.hostName,
-          pin,
+          pin: rememberPinRef.current ? activePinRef.current : undefined,
         });
         stageRef.current?.focus();
         client.setAudioMuted(effectivePrefs.mute_audio_on_connect);
@@ -1451,14 +1453,10 @@ export function RemoteViewer({
 
     lastSentMobileTextRef.current = nextStr;
 
-    // Reset the hidden IME buffer ONLY once a word finishes (space/punctuation) and composition ended,
-    // so Gboard autocorrect replaces the active word cleanly instead of duplicating it!
-    const finishedWord =
-      !mobileComposingRef.current &&
-      (hasMod ||
-        nextChars.length >= 28 ||
-        (nextStr.length > 0 && /[\s.,;:!?()[\]{}\n]$/.test(nextStr)));
-    if (finishedWord) {
+    // Keep the current sentence in the hidden IME buffer so Android Gboard does NOT treat
+    // every space as a brand-new empty field (which caused every word to auto-capitalize!).
+    // Only reset on modifier shortcuts or very long lines; Enter & blur also reset cleanly.
+    if (!mobileComposingRef.current && (hasMod || nextChars.length >= 200)) {
       el.textContent = "";
       lastSentMobileTextRef.current = "";
     }
@@ -2191,6 +2189,8 @@ export function RemoteViewer({
                 onSubmit={(e) => {
                   e.preventDefault();
                   const cleanPin = retryPin.trim();
+                  activePinRef.current = cleanPin || undefined;
+                  rememberPinRef.current = rememberRetryPin;
                   if (rememberRetryPin && cleanPin) {
                     onRememberPin?.(targetDeviceId, cleanPin);
                   }
@@ -2256,6 +2256,7 @@ export function RemoteViewer({
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => {
+                      activePinRef.current = undefined;
                       setStatus("waiting_approval");
                       setStatusDetail("Solicitando aprobación al equipo remoto...");
                       void clientRef.current?.connect({
@@ -2289,6 +2290,7 @@ export function RemoteViewer({
           contentEditable
           suppressContentEditableWarning
           className="mobile-kbd-input"
+          autoCapitalize="none"
           spellCheck={false}
           onInput={handleMobileTextInput}
           onCompositionStart={() => {

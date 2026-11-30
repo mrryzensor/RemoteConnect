@@ -1622,6 +1622,11 @@ function MainApp() {
             onToggleTheme={toggleTheme}
             onRememberPin={async (deviceId, rememberedPin) => {
               const existing = config.saved_devices.find((d) => d.id === deviceId);
+              setViewerTabs((prev) =>
+                prev.map((t) =>
+                  t.id === tab.id ? { ...t, pin: rememberedPin } : t
+                )
+              );
               const updatedList = await saveDevice({
                 id: deviceId,
                 name: existing?.name || formatDeviceId(deviceId),
@@ -1633,15 +1638,22 @@ function MainApp() {
             onConnected={async ({ deviceId, hostName, pin }) => {
               const existing = config.saved_devices.find((d) => d.id === deviceId);
               const resolvedName = existing?.name || hostName || deviceId;
+              const effectivePin = pin?.trim()
+                ? pin.trim()
+                : tab.pin?.trim()
+                  ? tab.pin.trim()
+                  : existing?.pin ?? null;
               setViewerTabs((prev) =>
                 prev.map((t) =>
-                  t.id === tab.id ? { ...t, label: resolvedName } : t
+                  t.id === tab.id
+                    ? { ...t, label: resolvedName, pin: effectivePin || t.pin }
+                    : t
                 )
               );
               const updatedList = await saveDevice({
                 id: deviceId,
                 name: resolvedName,
-                pin: pin?.trim() ? pin.trim() : existing?.pin ?? null,
+                pin: effectivePin,
                 notes: existing?.notes ?? null,
               });
               setConfig((prev) =>
