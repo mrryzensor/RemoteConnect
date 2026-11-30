@@ -1982,11 +1982,18 @@ body.widget-transparent #root {
 }
 
 .mobile-kbd-input {
-  position: absolute;
+  position: fixed;
+  top: 0;
+  left: 0;
   opacity: 0;
   width: 1px;
   height: 1px;
+  max-width: 1px;
+  max-height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
   pointer-events: none;
+  z-index: -1;
 }
 
 .special-keys-row {

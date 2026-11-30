@@ -534,15 +534,30 @@ export function RemoteViewer({
 
     const w = window as unknown as {
       __onAndroidMicPcm?: (b64: string) => void;
+      __onAndroidImagePaste?: (fileName: string, mimeType: string, b64: string) => void;
     };
     w.__onAndroidMicPcm = (b64: string) => {
       if (!voiceCallActiveRef.current) return;
       clientRef.current?.sendVoicePcm(16000, 1, base64ToBytes(b64));
     };
+    w.__onAndroidImagePaste = (fileName: string, mimeType: string, b64: string) => {
+      try {
+        const bytes = base64ToBytes(b64);
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        const file = new File([ab], fileName || `gboard-image-${Date.now()}.png`, {
+          type: mimeType || "image/png",
+        });
+        flashToast(`Pegando imagen en la PC remota (${file.name})...`);
+        void clientRef.current?.pasteFileToHost(file, true);
+      } catch {
+        flashToast("No se pudo leer la imagen del portapapeles");
+      }
+    };
 
     return () => {
       unlistenMic?.();
       delete w.__onAndroidMicPcm;
+      delete w.__onAndroidImagePaste;
       if (voiceCallActiveRef.current) {
         voiceCallActiveRef.current = false;
         void stopViewerMic();
@@ -1381,6 +1396,9 @@ export function RemoteViewer({
   };
 
   const syncMobileTextBuffer = (el: HTMLDivElement) => {
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
+    }
     // If Gboard inserted an <img> directly into contentEditable, convert & paste it to the remote PC
     const embeddedImg = el.querySelector("img");
     if (embeddedImg && embeddedImg.src && permissions.allow_file_transfer && permissions.allow_clipboard) {
@@ -1726,7 +1744,7 @@ export function RemoteViewer({
                 className="fullscreen-handle-pill"
                 onClick={(e) => {
                   e.stopPropagation();
-                  mobileInputRef.current?.focus();
+                  mobileInputRef.current?.focus({ preventScroll: true });
                 }}
               >
                 ⌨ Teclado
@@ -2317,7 +2335,7 @@ export function RemoteViewer({
           <div className="special-keys-row">
             <button
               className="skey-btn accent"
-              onClick={() => mobileInputRef.current?.focus()}
+              onClick={() => mobileInputRef.current?.focus({ preventScroll: true })}
             >
               ⌨ Teclado
             </button>

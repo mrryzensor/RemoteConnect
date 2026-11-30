@@ -100,6 +100,8 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -169,6 +171,43 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidHostBridge(), "AndroidHost")
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
+
+    // Enable native Gboard / Android rich-content image paste directly into the WebView
+    ViewCompat.setOnReceiveContentListener(
+      webView,
+      arrayOf("image/*", "image/png", "image/jpeg", "image/webp", "image/gif")
+    ) {{ _, payload ->
+      val split = payload.partition {{ item -> item.uri != null }}
+      val uriContent: ContentInfoCompat? = split.first
+      val remaining: ContentInfoCompat? = split.second
+      if (uriContent != null) {{
+        val clip = uriContent.clip
+        for (i in 0 until clip.itemCount) {{
+          val uri = clip.getItemAt(i).uri ?: continue
+          thread(start = true, name = "rc-gboard-paste") {{
+            try {{
+              val mime = contentResolver.getType(uri) ?: "image/png"
+              val ext = when {{
+                mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                else -> "png"
+              }}
+              val fileName = "gboard-${{System.currentTimeMillis()}}.$ext"
+              val bytes = contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
+              if (bytes != null && bytes.isNotEmpty() && bytes.size <= 15 * 1024 * 1024) {{
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val safeMime = mime.replace("'", "")
+                evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','$safeMime','$b64')")
+              }}
+            }} catch (_: Exception) {{
+              // ignore unreadable clipboard URI
+            }}
+          }}
+        }}
+      }}
+      remaining
+    }}
 
     if (!installReceiverRegistered) {{
       val filter = IntentFilter(installAction)
