@@ -1270,8 +1270,19 @@ export function RemoteViewer({
     clientRef.current?.sendMouseButton("left", false, x, y);
   };
 
+  const isEditableTarget = (target: EventTarget | null): boolean => {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    return (
+      el.tagName === "INPUT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT" ||
+      el.isContentEditable
+    );
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (showFiles) return;
+    if (showFiles || status !== "connected" || isEditableTarget(e.target)) return;
     clientRef.current?.resumeAudio();
 
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
@@ -1295,7 +1306,7 @@ export function RemoteViewer({
   };
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (showFiles || !permissions.allow_input) return;
+    if (showFiles || status !== "connected" || !permissions.allow_input || isEditableTarget(e.target)) return;
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
       return;
     }
@@ -1531,7 +1542,7 @@ export function RemoteViewer({
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (showFiles) return;
+    if (showFiles || status !== "connected" || isEditableTarget(e.target)) return;
     const files = Array.from(e.clipboardData.files || []);
     if (files.length > 0 && permissions.allow_file_transfer && permissions.allow_clipboard) {
       e.preventDefault();
@@ -2237,9 +2248,26 @@ export function RemoteViewer({
                   />
                   Recordar contraseña para este equipo
                 </label>
-                <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
                   <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>
                     Reintentar conexión
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setStatus("waiting_approval");
+                      setStatusDetail("Solicitando aprobación al equipo remoto...");
+                      void clientRef.current?.connect({
+                        serverUrl,
+                        targetDeviceId,
+                        viewerName,
+                        pin: undefined,
+                        authToken,
+                      });
+                    }}
+                  >
+                    Solicitar aprobación
                   </button>
                   <button
                     type="button"

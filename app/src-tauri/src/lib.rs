@@ -371,6 +371,11 @@ enum HeadlessIpcCmd {
     Disconnect { session_id: String },
     Voice { session_id: String, action: String },
     Chat { session_id: String, sender: String, text: String },
+    RespondApproval {
+        session_id: String,
+        accepted: bool,
+        permissions: SessionPermissions,
+    },
 }
 
 struct DesktopState {
@@ -766,6 +771,9 @@ fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
             }
             AgentEvent::IncomingRequest { .. } => {
                 reveal_main_window(app_handle);
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.request_user_attention(Some(tauri::UserAttentionType::Critical));
+                }
             }
             AgentEvent::SessionStarted {
                 session_id,
@@ -1728,6 +1736,12 @@ fn respond_incoming_request(
 ) {
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.respond_approval(session_id, accepted, permissions);
+    } else {
+        state.send_ipc(&HeadlessIpcCmd::RespondApproval {
+            session_id,
+            accepted,
+            permissions,
+        });
     }
 }
 
@@ -1884,6 +1898,17 @@ pub fn run() {
                                                                 }
                                                                 HeadlessIpcCmd::Chat { session_id, sender, text } => {
                                                                     h.send_chat(session_id, sender, text);
+                                                                }
+                                                                HeadlessIpcCmd::RespondApproval {
+                                                                    session_id,
+                                                                    accepted,
+                                                                    permissions,
+                                                                } => {
+                                                                    h.respond_approval(
+                                                                        session_id,
+                                                                        accepted,
+                                                                        permissions,
+                                                                    );
                                                                 }
                                                             }
                                                         }
