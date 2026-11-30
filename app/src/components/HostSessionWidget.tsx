@@ -46,10 +46,15 @@ export function HostSessionWidget() {
   const [unreadChat, setUnreadChat] = useState(0);
   const chatOpenRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const didInitSizeRef = useRef(false);
 
   useEffect(() => {
     chatOpenRef.current = chatOpen;
     if (chatOpen) setUnreadChat(0);
+    if (!didInitSizeRef.current) {
+      didInitSizeRef.current = true;
+      return;
+    }
     const w = prefs.widget_compact ? 310 : 378;
     const h = chatOpen ? 340 : prefs.widget_compact ? 40 : 46;
     void resizeWidgetWindow(w, h).then((dir) => setChatDirection(dir));

@@ -1570,8 +1570,6 @@ body.widget-transparent #root {
   flex-direction: column;
   overflow: hidden;
   user-select: none;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .host-widget-bar {

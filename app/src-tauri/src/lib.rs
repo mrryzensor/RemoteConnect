@@ -598,9 +598,11 @@ fn show_or_create_host_widget(app: &AppHandle) {
         .unwrap_or_else(|| "bottom_right".into());
 
     if let Some(win) = app.get_webview_window("host-widget") {
-        let _ = win.unminimize();
-        let _ = win.set_always_on_top(true);
-        let _ = win.show();
+        if !win.is_visible().unwrap_or(false) {
+            let _ = win.unminimize();
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+        }
         return;
     }
 

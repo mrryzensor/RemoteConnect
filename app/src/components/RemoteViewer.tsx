@@ -6,6 +6,8 @@ import {
   Circle,
   Clipboard,
   Download,
+  Eye,
+  EyeOff,
   FolderOpen,
   Hand,
   Keyboard,
@@ -92,6 +94,7 @@ interface Props {
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onConnected?: (info: { deviceId: string; hostName: string; pin?: string }) => void;
+  onRememberPin?: (deviceId: string, pin: string) => void;
   onExit: (message?: string) => void;
 }
 
@@ -105,6 +108,7 @@ export function RemoteViewer({
   theme,
   onToggleTheme,
   onConnected,
+  onRememberPin,
   onExit,
 }: Props) {
   const effectivePrefs: UserPreferences = {
@@ -206,6 +210,9 @@ export function RemoteViewer({
     "connecting" | "waiting_approval" | "connected" | "disconnected"
   >("connecting");
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
+  const [retryPin, setRetryPin] = useState(pin || "");
+  const [showRetryPin, setShowRetryPin] = useState(false);
+  const [rememberRetryPin, setRememberRetryPin] = useState(true);
   const [hostName, setHostName] = useState(targetDeviceId);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
   const [permissions, setPermissions] = useState<SessionPermissions>({
@@ -2169,9 +2176,80 @@ export function RemoteViewer({
             </div>
             <div>{statusDetail}</div>
             {status === "disconnected" && (
-              <button className="btn btn-primary" onClick={() => onExit(statusDetail)}>
-                Volver al panel
-              </button>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleanPin = retryPin.trim();
+                  if (rememberRetryPin && cleanPin) {
+                    onRememberPin?.(targetDeviceId, cleanPin);
+                  }
+                  setStatus("connecting");
+                  setStatusDetail("Reintentando conexión...");
+                  void clientRef.current?.connect({
+                    serverUrl,
+                    targetDeviceId,
+                    viewerName,
+                    pin: cleanPin || undefined,
+                    authToken,
+                  });
+                }}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                  width: "min(320px, calc(100vw - 40px))",
+                  marginTop: 8,
+                }}
+              >
+                <div className="input-with-icon" style={{ width: "100%" }}>
+                  <Lock size={15} className="input-icon-left" />
+                  <input
+                    type={showRetryPin ? "text" : "password"}
+                    placeholder="Ingresa PIN o contraseña"
+                    value={retryPin}
+                    onChange={(e) => setRetryPin(e.target.value)}
+                    style={{ width: "100%", paddingRight: 38 }}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn input-icon-right"
+                    onClick={() => setShowRetryPin((v) => !v)}
+                    title={showRetryPin ? "Ocultar" : "Mostrar"}
+                  >
+                    {showRetryPin ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 7,
+                    fontSize: 12,
+                    color: "#cbd5e1",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={rememberRetryPin}
+                    onChange={(e) => setRememberRetryPin(e.target.checked)}
+                    style={{ width: 14, height: 14, accentColor: "var(--accent)" }}
+                  />
+                  Recordar contraseña para este equipo
+                </label>
+                <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                  <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>
+                    Reintentar conexión
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => onExit(statusDetail)}
+                  >
+                    Volver al panel
+                  </button>
+                </div>
+              </form>
             )}
           </div>
         )}

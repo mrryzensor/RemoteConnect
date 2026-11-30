@@ -225,7 +225,7 @@ function MainApp() {
   };
 
   const copyWithFeedback = (text: string, field: "id" | "pin", label: string) => {
-    navigator.clipboard.writeText(text).catch(() => {});
+    navigator.clipboard.writeText(text).catch(() => { });
     setCopiedField(field);
     notify(label);
     window.setTimeout(() => setCopiedField(null), 1600);
@@ -653,958 +653,952 @@ function MainApp() {
           minHeight: 0,
         }}
       >
-      {updatingStatus && (
-        <div className="auto-update-overlay">
-          <div className="auto-update-card" style={{ flexDirection: "column", alignItems: "stretch" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              {!androidUpdateUrl && <span className="auto-update-spinner" />}
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 14 }}>{updatingStatus}</div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
-                  {androidUpdateUrl
-                    ? "En Android, abre el APK desde tus notificaciones de Descarga o pulsa el botón para descargar e instalar."
-                    : "Descargando e instalando automáticamente, por favor espera..."}
-                </div>
-              </div>
-            </div>
-            {androidUpdateUrl && (
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setUpdatingStatus(null);
-                    setAndroidUpdateUrl(null);
-                  }}
-                >
-                  Cerrar
-                </button>
-                {androidDownloadState === "ready" ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      const bridge = (
-                        window as unknown as {
-                          AndroidUpdater?: { installApk?: () => void };
-                        }
-                      ).AndroidUpdater;
-                      if (bridge?.installApk) {
-                        bridge.installApk();
-                      } else if (androidUpdateUrl) {
-                        window.location.href = androidUpdateUrl;
-                      }
-                    }}
-                  >
-                    Instalar APK ahora
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={androidDownloadState === "downloading"}
-                    onClick={() => {
-                      const bridge = (
-                        window as unknown as {
-                          AndroidUpdater?: { downloadApk?: (url: string) => void };
-                        }
-                      ).AndroidUpdater;
-                      if (bridge?.downloadApk && androidUpdateUrl) {
-                        setAndroidDownloadState("downloading");
-                        setAndroidDownloadPct(0);
-                        setAndroidDownloadErr(null);
-                        bridge.downloadApk(androidUpdateUrl);
-                      } else if (androidUpdateUrl) {
-                        window.location.href = androidUpdateUrl;
-                      }
-                    }}
-                  >
-                    {androidDownloadState === "downloading"
-                      ? `Descargando... ${androidDownloadPct}%`
-                      : androidDownloadState === "error"
-                        ? "Reintentar descarga"
-                        : "Descargar actualización"}
-                  </button>
-                )}
-              </div>
-            )}
-            {androidDownloadErr && (
-              <div style={{ fontSize: 12, color: "#fca5a5", marginTop: 4 }}>
-                {androidDownloadErr}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-      <div
-        className={`sidebar-backdrop ${sidebarOpen ? "open" : ""}`}
-        onClick={() => setSidebarOpen(false)}
-      />
-
-      {/* Left Sidebar: Local Host Identity, Security & Server */}
-      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
-        <div className="brand">
-          <div className="brand-left">
-            <img
-              src="/logo.svg"
-              alt="RemoteConnect"
-              className="brand-logo"
-              draggable={false}
-            />
-            <div>
-              <h1>RemoteConnect</h1>
-              <div className="brand-sub">Rust E2E • v{appVersion}</div>
-            </div>
-          </div>
-          <div className="brand-actions">
-            <button
-              className="icon-btn"
-              onClick={toggleTheme}
-              title={theme === "dark" ? "Tema claro" : "Tema oscuro"}
-            >
-              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-            </button>
-            <button
-              className="icon-btn mobile-menu-btn"
-              onClick={() => setSidebarOpen(false)}
-              title="Cerrar menú"
-            >
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="card-title">
-            <span>Este equipo</span>
-            <span className={`status-pill ${agentStatus}`}>
-              <span className="status-dot" />
-              {agentStatus === "online"
-                ? "En línea"
-                : agentStatus === "connecting"
-                ? "Conectando"
-                : agentStatus === "web-only"
-                ? "Visor Web"
-                : agentStatus === "mobile-viewer"
-                ? "Visor Android"
-                : "Sin conexión"}
-            </span>
-          </div>
-
-          {isTauriEnv() ? (
-            <>
-              <div className="id-box">
+        {updatingStatus && (
+          <div className="auto-update-overlay">
+            <div className="auto-update-card" style={{ flexDirection: "column", alignItems: "stretch" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                {!androidUpdateUrl && <span className="auto-update-spinner" />}
                 <div>
-                  <div className="id-label">Tu ID de acceso</div>
-                  <div className="id-value">{formatDeviceId(config.device_id)}</div>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>{updatingStatus}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>
+                    {androidUpdateUrl
+                      ? "En Android, abre el APK desde tus notificaciones de Descarga o pulsa el botón para descargar e instalar."
+                      : "Descargando e instalando automáticamente, por favor espera..."}
+                  </div>
                 </div>
-                <button
-                  className="icon-btn"
-                  title="Copiar ID"
-                  onClick={() =>
-                    copyWithFeedback(config.device_id, "id", "ID copiado al portapapeles")
-                  }
-                >
-                  {copiedField === "id" ? (
-                    <Check size={16} color="var(--success)" />
+              </div>
+              {androidUpdateUrl && (
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setUpdatingStatus(null);
+                      setAndroidUpdateUrl(null);
+                    }}
+                  >
+                    Cerrar
+                  </button>
+                  {androidDownloadState === "ready" ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        const bridge = (
+                          window as unknown as {
+                            AndroidUpdater?: { installApk?: () => void };
+                          }
+                        ).AndroidUpdater;
+                        if (bridge?.installApk) {
+                          bridge.installApk();
+                        } else if (androidUpdateUrl) {
+                          window.location.href = androidUpdateUrl;
+                        }
+                      }}
+                    >
+                      Instalar APK ahora
+                    </button>
                   ) : (
-                    <Copy size={16} />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={androidDownloadState === "downloading"}
+                      onClick={() => {
+                        const bridge = (
+                          window as unknown as {
+                            AndroidUpdater?: { downloadApk?: (url: string) => void };
+                          }
+                        ).AndroidUpdater;
+                        if (bridge?.downloadApk && androidUpdateUrl) {
+                          setAndroidDownloadState("downloading");
+                          setAndroidDownloadPct(0);
+                          setAndroidDownloadErr(null);
+                          bridge.downloadApk(androidUpdateUrl);
+                        } else if (androidUpdateUrl) {
+                          window.location.href = androidUpdateUrl;
+                        }
+                      }}
+                    >
+                      {androidDownloadState === "downloading"
+                        ? `Descargando... ${androidDownloadPct}%`
+                        : androidDownloadState === "error"
+                          ? "Reintentar descarga"
+                          : "Descargar actualización"}
+                    </button>
                   )}
-                </button>
-              </div>
-
-              <div className="pin-row">
-                <div>
-                  <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    PIN temporal {config.pin_enabled ? "• activo" : "• pausado"}
-                  </div>
-                  <div
-                    className="pin-value"
-                    style={{ opacity: config.pin_enabled ? 1 : 0.4 }}
-                  >
-                    {showLocalPin ? config.pin : "••••••"}
-                  </div>
                 </div>
-                <div style={{ display: "flex", gap: 2 }}>
+              )}
+              {androidDownloadErr && (
+                <div style={{ fontSize: 12, color: "#fca5a5", marginTop: 4 }}>
+                  {androidDownloadErr}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        <div
+          className={`sidebar-backdrop ${sidebarOpen ? "open" : ""}`}
+          onClick={() => setSidebarOpen(false)}
+        />
+
+        {/* Left Sidebar: Local Host Identity, Security & Server */}
+        <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+          <div className="brand">
+            <div className="brand-left">
+              <img
+                src="/logo.svg"
+                alt="RemoteConnect"
+                className="brand-logo"
+                draggable={false}
+              />
+              <div>
+                <h1>RemoteConnect</h1>
+                <div className="brand-sub">Rust E2E • v{appVersion}</div>
+              </div>
+            </div>
+            <div className="brand-actions">
+              <button
+                className="icon-btn"
+                onClick={toggleTheme}
+                title={theme === "dark" ? "Tema claro" : "Tema oscuro"}
+              >
+                {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+              <button
+                className="icon-btn mobile-menu-btn"
+                onClick={() => setSidebarOpen(false)}
+                title="Cerrar menú"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-title">
+              <span>Este equipo</span>
+              <span className={`status-pill ${agentStatus}`}>
+                <span className="status-dot" />
+                {agentStatus === "online"
+                  ? "En línea"
+                  : agentStatus === "connecting"
+                    ? "Conectando"
+                    : agentStatus === "web-only"
+                      ? "Visor Web"
+                      : agentStatus === "mobile-viewer"
+                        ? "Visor Android"
+                        : "Sin conexión"}
+              </span>
+            </div>
+
+            {isTauriEnv() ? (
+              <>
+                <div className="id-box">
+                  <div>
+                    <div className="id-label">Tu ID de acceso</div>
+                    <div className="id-value">{formatDeviceId(config.device_id)}</div>
+                  </div>
                   <button
                     className="icon-btn"
-                    title={showLocalPin ? "Ocultar PIN" : "Mostrar PIN"}
-                    onClick={() => setShowLocalPin((v) => !v)}
+                    title="Copiar ID"
+                    onClick={() =>
+                      copyWithFeedback(config.device_id, "id", "ID copiado al portapapeles")
+                    }
                   >
-                    {showLocalPin ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                  <button
-                    className="icon-btn"
-                    title="Copiar PIN"
-                    onClick={() => copyWithFeedback(config.pin, "pin", "PIN copiado")}
-                  >
-                    {copiedField === "pin" ? (
-                      <Check size={15} color="var(--success)" />
+                    {copiedField === "id" ? (
+                      <Check size={16} color="var(--success)" />
                     ) : (
-                      <Copy size={15} />
+                      <Copy size={16} />
                     )}
                   </button>
-                  <button
-                    className="icon-btn"
-                    title="Generar nuevo PIN"
-                    onClick={async () => {
-                      const updated = await regeneratePin();
-                      setConfig(updated);
-                      notify("Nuevo PIN generado");
-                    }}
-                  >
-                    <RefreshCw size={15} />
-                  </button>
                 </div>
-              </div>
 
-              <div
-                style={{
-                  fontSize: 12,
-                  color: "var(--text-secondary)",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  marginBottom: 10,
-                }}
-              >
-                <Lock
-                  size={13}
-                  color={
-                    config.custom_password_enabled
-                      ? "var(--success)"
-                      : "var(--text-muted)"
-                  }
-                />
-                {config.custom_password_enabled
-                  ? "Contraseña fija activa"
-                  : "Sin contraseña fija"}
-              </div>
+                <div className="pin-row">
+                  <div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      PIN temporal {config.pin_enabled ? "• activo" : "• pausado"}
+                    </div>
+                    <div
+                      className="pin-value"
+                      style={{ opacity: config.pin_enabled ? 1 : 0.4 }}
+                    >
+                      {showLocalPin ? config.pin : "••••••"}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 2 }}>
+                    <button
+                      className="icon-btn"
+                      title={showLocalPin ? "Ocultar PIN" : "Mostrar PIN"}
+                      onClick={() => setShowLocalPin((v) => !v)}
+                    >
+                      {showLocalPin ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                    <button
+                      className="icon-btn"
+                      title="Copiar PIN"
+                      onClick={() => copyWithFeedback(config.pin, "pin", "PIN copiado")}
+                    >
+                      {copiedField === "pin" ? (
+                        <Check size={15} color="var(--success)" />
+                      ) : (
+                        <Copy size={15} />
+                      )}
+                    </button>
+                    <button
+                      className="icon-btn"
+                      title="Generar nuevo PIN"
+                      onClick={async () => {
+                        const updated = await regeneratePin();
+                        setConfig(updated);
+                        notify("Nuevo PIN generado");
+                      }}
+                    >
+                      <RefreshCw size={15} />
+                    </button>
+                  </div>
+                </div>
 
-              <div className="perm-chips">
-                <span
-                  className={`perm-chip ${
-                    config.default_permissions.allow_input ? "active" : ""
-                  }`}
-                >
-                  <MousePointer size={11} /> Control
-                </span>
-                <span
-                  className={`perm-chip ${
-                    config.default_permissions.allow_audio ? "active" : ""
-                  }`}
-                >
-                  <Volume2 size={11} /> Audio
-                </span>
-                <span
-                  className={`perm-chip ${
-                    config.default_permissions.allow_clipboard ? "active" : ""
-                  }`}
-                >
-                  <Clipboard size={11} /> Ctrl+C/V
-                </span>
-                <span
-                  className={`perm-chip ${
-                    config.default_permissions.allow_file_transfer ? "active" : ""
-                  }`}
-                >
-                  <FolderOpen size={11} /> Archivos
-                </span>
-              </div>
-
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ width: "100%" }}
-                onClick={() => openAccessModal(config)}
-              >
-                <Sliders size={14} />
-                Contraseña, PIN y Permisos
-              </button>
-
-              {isAndroid ? (
                 <div
                   style={{
-                    marginTop: 12,
-                    paddingTop: 12,
-                    borderTop: "1px solid var(--border)",
+                    fontSize: 12,
+                    color: "var(--text-secondary)",
                     display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
+                    alignItems: "center",
+                    gap: 6,
+                    marginBottom: 10,
                   }}
                 >
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
-                    Control remoto de este Android (Host)
+                  <Lock
+                    size={13}
+                    color={
+                      config.custom_password_enabled
+                        ? "var(--success)"
+                        : "var(--text-muted)"
+                    }
+                  />
+                  {config.custom_password_enabled
+                    ? "Contraseña fija activa"
+                    : "Sin contraseña fija"}
+                </div>
+
+                <div className="perm-chips">
+                  <span
+                    className={`perm-chip ${config.default_permissions.allow_input ? "active" : ""
+                      }`}
+                  >
+                    <MousePointer size={11} /> Control
+                  </span>
+                  <span
+                    className={`perm-chip ${config.default_permissions.allow_audio ? "active" : ""
+                      }`}
+                  >
+                    <Volume2 size={11} /> Audio
+                  </span>
+                  <span
+                    className={`perm-chip ${config.default_permissions.allow_clipboard ? "active" : ""
+                      }`}
+                  >
+                    <Clipboard size={11} /> Ctrl+C/V
+                  </span>
+                  <span
+                    className={`perm-chip ${config.default_permissions.allow_file_transfer ? "active" : ""
+                      }`}
+                  >
+                    <FolderOpen size={11} /> Archivos
+                  </span>
+                </div>
+
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: "100%" }}
+                  onClick={() => openAccessModal(config)}
+                >
+                  <Sliders size={14} />
+                  Contraseña, PIN y Permisos
+                </button>
+
+                {isAndroid ? (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTop: "1px solid var(--border)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+                      Control remoto de este Android (Host)
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${androidHostSharing ? "btn-danger" : "btn-primary"}`}
+                      style={{ width: "100%" }}
+                      onClick={() => {
+                        const hostBridge = (
+                          window as unknown as {
+                            AndroidHost?: {
+                              requestScreenShare?: () => void;
+                              stopScreenShare?: () => void;
+                            };
+                          }
+                        ).AndroidHost;
+                        if (androidHostSharing) {
+                          hostBridge?.stopScreenShare?.();
+                        } else {
+                          hostBridge?.requestScreenShare?.();
+                        }
+                      }}
+                    >
+                      {androidHostSharing
+                        ? "Detener pantalla compartida"
+                        : "Compartir pantalla (Host)"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ width: "100%" }}
+                      onClick={() => {
+                        const hostBridge = (
+                          window as unknown as {
+                            AndroidHost?: { openAccessibilitySettings?: () => void };
+                          }
+                        ).AndroidHost;
+                        hostBridge?.openAccessibilitySettings?.();
+                      }}
+                    >
+                      {androidA11yEnabled
+                        ? "✓ Control táctil (Accesibilidad) activo"
+                        : "Habilitar control táctil (Accesibilidad)"}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${androidHostSharing ? "btn-danger" : "btn-primary"}`}
-                    style={{ width: "100%" }}
-                    onClick={() => {
-                      const hostBridge = (
-                        window as unknown as {
-                          AndroidHost?: {
-                            requestScreenShare?: () => void;
-                            stopScreenShare?: () => void;
-                          };
-                        }
-                      ).AndroidHost;
-                      if (androidHostSharing) {
-                        hostBridge?.stopScreenShare?.();
-                      } else {
-                        hostBridge?.requestScreenShare?.();
-                      }
+                ) : (
+                  <label
+                    className="toggle-row"
+                    style={{
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTop: "1px solid var(--border)",
+                      fontSize: 12.5,
                     }}
                   >
-                    {androidHostSharing
-                      ? "Detener pantalla compartida"
-                      : "Compartir pantalla (Host)"}
-                  </button>
+                    <div>
+                      <strong style={{ fontWeight: 600 }}>Iniciar con Windows</strong>
+                      <div className="toggle-desc">En segundo plano (System Tray)</div>
+                    </div>
+                    <span className="switch">
+                      <input
+                        type="checkbox"
+                        checked={autostartEnabled}
+                        onChange={async (e) => {
+                          const next = e.target.checked;
+                          try {
+                            const res = await setAutostart(next);
+                            setAutostartEnabled(res);
+                            notify(
+                              res
+                                ? "RemoteConnect iniciará automáticamente con Windows"
+                                : "Inicio automático con Windows desactivado"
+                            );
+                          } catch {
+                            notify("No se pudo actualizar el inicio automático");
+                          }
+                        }}
+                      />
+                      <span className="switch-slider" />
+                    </span>
+                  </label>
+                )}
+              </>
+            ) : (
+              <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>
+                Ejecutando en navegador (modo visor). Para compartir este equipo, abre la
+                app de escritorio o ejecuta <code>remoteconnect-agent</code>.
+              </p>
+            )}
+          </div>
+
+          {hostSessions.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {hostSessions.map((s) => (
+                <div key={s.session_id} className="active-host-banner">
+                  <span>En control: {s.viewer_name}</span>
                   <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    style={{ width: "100%" }}
-                    onClick={() => {
-                      const hostBridge = (
-                        window as unknown as {
-                          AndroidHost?: { openAccessibilitySettings?: () => void };
-                        }
-                      ).AndroidHost;
-                      hostBridge?.openAccessibilitySettings?.();
-                    }}
+                    className="btn btn-danger btn-sm"
+                    onClick={() => disconnectHostSession(s.session_id)}
                   >
-                    {androidA11yEnabled
-                      ? "✓ Control táctil (Accesibilidad) activo"
-                      : "Habilitar control táctil (Accesibilidad)"}
+                    <X size={12} />
+                    Desconectar
                   </button>
                 </div>
+              ))}
+            </div>
+          )}
+
+          <div className="card" style={{ marginTop: "auto" }}>
+            <div className="card-title">
+              <span>Servidor Propio (Rust)</span>
+            </div>
+            <div
+              style={{
+                fontFamily: "JetBrains Mono, monospace",
+                fontSize: 11.5,
+                color: "var(--text-secondary)",
+                wordBreak: "break-all",
+                marginBottom: 10,
+              }}
+            >
+              {config.server_url}
+            </div>
+            <button
+              className="btn btn-secondary btn-sm"
+              style={{ width: "100%" }}
+              onClick={() => setShowServerModal(true)}
+            >
+              <Server size={14} />
+              Configurar servidor / token
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <div className="main-wrapper">
+          <header className="topbar">
+            <div className="topbar-left">
+              <button
+                className="icon-btn mobile-menu-btn"
+                onClick={() => setSidebarOpen(true)}
+                title="Abrir panel de este equipo"
+              >
+                <Menu size={19} />
+              </button>
+              <span className="topbar-title">{config.device_name}</span>
+            </div>
+
+            <div className="topbar-right">
+              <span className="e2e-pill">
+                <Lock size={12} />
+                Cifrado E2E AES-256-GCM
+              </span>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowSettingsModal(true)}
+                title="Configuración general, grabaciones y calidad"
+              >
+                <Settings size={14} />
+                Configuración
+              </button>
+              <button
+                className="icon-btn"
+                onClick={toggleTheme}
+                title={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
+              >
+                {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+          </header>
+
+          <main className="main-area">
+            <section className="connect-hero">
+              <h2>Controlar dispositivo remoto</h2>
+              <p>
+                Conéctate a cualquier equipo ingresando su ID de 9 dígitos. Video en tiempo
+                real, audio remoto, transferencia de archivos con Ctrl+C/Ctrl+V y cifrado
+                de extremo a extremo.
+              </p>
+              <form
+                className="connect-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  startConnection(targetIdInput, targetPinInput, true);
+                }}
+              >
+                <div className="input-with-icon">
+                  <Laptop size={16} className="input-icon-left" />
+                  <input
+                    placeholder="ID del dispositivo (ej. 482 910 374)"
+                    value={targetIdInput}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setTargetIdInput(nextVal);
+                      const clean = normalizeDeviceId(nextVal);
+                      const match = config.saved_devices.find((d) => d.id === clean);
+                      if (match?.pin) {
+                        setTargetPinInput(match.pin);
+                        setRememberPassword(true);
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="input-with-icon">
+                  <KeyRound size={16} className="input-icon-left" />
+                  <input
+                    type={showTargetPin ? "text" : "password"}
+                    placeholder="Contraseña o PIN"
+                    style={{ paddingRight: 38 }}
+                    value={targetPinInput}
+                    onChange={(e) => setTargetPinInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn input-icon-right"
+                    onClick={() => setShowTargetPin((v) => !v)}
+                    title={showTargetPin ? "Ocultar" : "Mostrar"}
+                  >
+                    {showTargetPin ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+
+                <button type="submit" className="btn btn-primary">
+                  <Play size={15} />
+                  Conectar
+                </button>
+              </form>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                  marginTop: 10,
+                  fontSize: 12.5,
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rememberPassword}
+                  onChange={(e) => setRememberPassword(e.target.checked)}
+                  style={{ width: 15, height: 15, accentColor: "var(--accent)", cursor: "pointer" }}
+                />
+                Recordar contraseña para este equipo (conexión directa)
+              </label>
+            </section>
+
+            <section>
+              <div className="section-header">
+                <h3>
+                  Dispositivos guardados
+                  <span className="count-badge">{config.saved_devices.length}</span>
+                  {config.saved_devices.length > 0 && (
+                    <span className="status-pill online" style={{ fontSize: 11, padding: "2px 8px" }}>
+                      <span className="status-dot" />
+                      {onlineDevicesCount} en línea
+                    </span>
+                  )}
+                </h3>
+
+                <div className="section-tools">
+                  {config.saved_devices.length > 0 && (
+                    <>
+                      <button
+                        className="icon-btn"
+                        onClick={() =>
+                          void refreshDeviceStatuses(config.server_url, config.saved_devices)
+                        }
+                        title="Actualizar estado en línea"
+                        disabled={refreshingStatuses}
+                      >
+                        <RefreshCw size={15} />
+                      </button>
+                      <div className="input-with-icon">
+                        <Search size={14} className="input-icon-left" />
+                        <input
+                          type="search"
+                          className="search-input"
+                          placeholder="Buscar equipo..."
+                          value={deviceQuery}
+                          onChange={(e) => setDeviceQuery(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowAddDevice(true)}
+                  >
+                    <Plus size={14} />
+                    Guardar equipo
+                  </button>
+                </div>
+              </div>
+
+              {config.saved_devices.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-state-icon">
+                    <Laptop size={24} />
+                  </div>
+                  <strong style={{ color: "var(--text-primary)", fontSize: 15 }}>
+                    Tu libreta de equipos está vacía
+                  </strong>
+                  <p style={{ fontSize: 13, maxWidth: 380 }}>
+                    Guarda tus PCs de oficina, casa o servidores con su contraseña o PIN
+                    para conectarte con un solo clic.
+                  </p>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    style={{ marginTop: 4 }}
+                    onClick={() => setShowAddDevice(true)}
+                  >
+                    <Plus size={14} />
+                    Agregar primer dispositivo
+                  </button>
+                </div>
+              ) : filteredDevices.length === 0 ? (
+                <div className="empty-state">
+                  <p style={{ fontSize: 13 }}>
+                    No se encontraron dispositivos que coincidan con "{deviceQuery}".
+                  </p>
+                </div>
               ) : (
-                <label
-                  className="toggle-row"
-                  style={{
-                    marginTop: 12,
-                    paddingTop: 12,
-                    borderTop: "1px solid var(--border)",
-                    fontSize: 12.5,
-                  }}
-                >
+                <div className="devices-grid">
+                  {filteredDevices.map((dev) => {
+                    const statusKnown = dev.id in deviceOnlineMap;
+                    const isOnline = Boolean(deviceOnlineMap[dev.id]);
+                    return (
+                      <div key={dev.id} className="device-tile">
+                        <div className="device-tile-head">
+                          <div className="device-avatar" style={{ position: "relative" }}>
+                            {dev.name.slice(0, 2).toUpperCase()}
+                            <span
+                              className={`device-presence-dot ${statusKnown ? (isOnline ? "online" : "offline") : "checking"
+                                }`}
+                            />
+                          </div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="device-tile-name">{dev.name}</div>
+                            <div className="device-tile-id">{formatDeviceId(dev.id)}</div>
+                          </div>
+                          <span
+                            className={`status-pill ${statusKnown ? (isOnline ? "online" : "offline") : "connecting"
+                              }`}
+                            style={{ fontSize: 10.5, padding: "3px 8px", flexShrink: 0 }}
+                          >
+                            <span className="status-dot" />
+                            {statusKnown ? (isOnline ? "En línea" : "Sin conexión") : "..."}
+                          </span>
+                        </div>
+
+                        <div className="device-tile-meta">
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <KeyRound size={12} />
+                            {dev.pin ? "Acceso rápido guardado" : "Requiere aprobación"}
+                          </span>
+                        </div>
+
+                        <div className="device-tile-actions">
+                          <button
+                            className="btn btn-primary btn-sm"
+                            style={{ flex: 1 }}
+                            onClick={() => startConnection(dev.id, dev.pin ?? undefined)}
+                          >
+                            <Play size={13} />
+                            Conectar
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleDeleteDevice(dev.id)}
+                            title="Eliminar de la libreta"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </main>
+        </div>
+
+        {/* Full App Settings Modal */}
+        {showSettingsModal && (
+          <SettingsModal
+            config={config}
+            appVersion={appVersion}
+            theme={theme}
+            autostartEnabled={autostartEnabled}
+            onToggleTheme={toggleTheme}
+            onCheckUpdates={() => checkAndAutoUpdate(true)}
+            onToggleAutostart={async (next) => {
+              try {
+                const res = await setAutostart(next);
+                setAutostartEnabled(res);
+                notify(
+                  res
+                    ? "RemoteConnect iniciará automáticamente con Windows"
+                    : "Inicio automático con Windows desactivado"
+                );
+              } catch {
+                notify("No se pudo actualizar el inicio automático");
+              }
+            }}
+            onSavePreferences={async (prefs) => {
+              const updated = await updatePreferences(prefs);
+              setConfig(updated);
+              notify("Configuración guardada");
+            }}
+            onSaveServer={async (url, token, name) => {
+              const updated = await updateServerSettings(url, token, name);
+              setConfig(updated);
+              setServerUrlDraft(updated.server_url);
+              setAuthTokenDraft(updated.auth_token ?? "");
+              setDeviceNameDraft(updated.device_name);
+              notify("Configuración de servidor actualizada");
+            }}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        )}
+
+        {/* Access Security, Custom Password, PIN & Default Permissions Modal */}
+        {showAccessModal && (
+          <div className="modal-backdrop" onClick={() => setShowAccessModal(false)}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h3>
+                  <Lock size={18} color="var(--accent)" />
+                  Acceso, Contraseña y Permisos
+                </h3>
+                <button className="icon-btn" onClick={() => setShowAccessModal(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <label className="toggle-row">
                   <div>
-                    <strong style={{ fontWeight: 600 }}>Iniciar con Windows</strong>
-                    <div className="toggle-desc">En segundo plano (System Tray)</div>
+                    <strong>Acceso con PIN temporal</strong>
+                    <div className="toggle-desc">Código corto ideal para soporte rápido</div>
                   </div>
                   <span className="switch">
                     <input
                       type="checkbox"
-                      checked={autostartEnabled}
-                      onChange={async (e) => {
-                        const next = e.target.checked;
-                        try {
-                          const res = await setAutostart(next);
-                          setAutostartEnabled(res);
-                          notify(
-                            res
-                              ? "RemoteConnect iniciará automáticamente con Windows"
-                              : "Inicio automático con Windows desactivado"
-                          );
-                        } catch {
-                          notify("No se pudo actualizar el inicio automático");
-                        }
-                      }}
+                      checked={pinEnabledDraft}
+                      onChange={(e) => setPinEnabledDraft(e.target.checked)}
                     />
                     <span className="switch-slider" />
                   </span>
                 </label>
-              )}
-            </>
-          ) : (
-            <p style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55 }}>
-              Ejecutando en navegador (modo visor). Para compartir este equipo, abre la
-              app de escritorio o ejecuta <code>remoteconnect-agent</code>.
-            </p>
-          )}
-        </div>
+                {pinEnabledDraft && (
+                  <div className="field">
+                    <label>PIN (6 dígitos o personalizado)</label>
+                    <input
+                      value={pinDraft}
+                      onChange={(e) => setPinDraft(e.target.value)}
+                      placeholder="123456"
+                    />
+                  </div>
+                )}
+              </div>
 
-        {hostSessions.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {hostSessions.map((s) => (
-              <div key={s.session_id} className="active-host-banner">
-                <span>En control: {s.viewer_name}</span>
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <label className="toggle-row">
+                  <div>
+                    <strong>Acceso directo con contraseña fija</strong>
+                    <div className="toggle-desc">Conéctate sin aprobación manual</div>
+                  </div>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={customPwEnabledDraft}
+                      onChange={(e) => setCustomPwEnabledDraft(e.target.checked)}
+                    />
+                    <span className="switch-slider" />
+                  </span>
+                </label>
+                {customPwEnabledDraft && (
+                  <div className="field">
+                    <label>Tu contraseña permanente</label>
+                    <input
+                      type="password"
+                      value={customPwDraft}
+                      onChange={(e) => setCustomPwDraft(e.target.value)}
+                      placeholder="Elige una contraseña segura"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div className="card-title" style={{ marginBottom: 2 }}>
+                  Permisos por defecto al conectarse
+                </div>
+                <label className="toggle-row">
+                  <span>Control de mouse y teclado</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={permsDraft.allow_input}
+                      onChange={(e) =>
+                        setPermsDraft({ ...permsDraft, allow_input: e.target.checked })
+                      }
+                    />
+                    <span className="switch-slider" />
+                  </span>
+                </label>
+                <label className="toggle-row">
+                  <span>Escuchar audio remoto</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={permsDraft.allow_audio}
+                      onChange={(e) =>
+                        setPermsDraft({ ...permsDraft, allow_audio: e.target.checked })
+                      }
+                    />
+                    <span className="switch-slider" />
+                  </span>
+                </label>
+                <label className="toggle-row">
+                  <span>Portapapeles compartido (Ctrl+C / Ctrl+V)</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={permsDraft.allow_clipboard}
+                      onChange={(e) =>
+                        setPermsDraft({ ...permsDraft, allow_clipboard: e.target.checked })
+                      }
+                    />
+                    <span className="switch-slider" />
+                  </span>
+                </label>
+                <label className="toggle-row">
+                  <span>Transferencia de archivos</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      checked={permsDraft.allow_file_transfer}
+                      onChange={(e) =>
+                        setPermsDraft({
+                          ...permsDraft,
+                          allow_file_transfer: e.target.checked,
+                        })
+                      }
+                    />
+                    <span className="switch-slider" />
+                  </span>
+                </label>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
                 <button
-                  className="btn btn-danger btn-sm"
-                  onClick={() => disconnectHostSession(s.session_id)}
+                  className="btn btn-secondary"
+                  onClick={() => setShowAccessModal(false)}
                 >
-                  <X size={12} />
-                  Desconectar
+                  Cancelar
+                </button>
+                <button className="btn btn-primary" onClick={handleSaveAccess}>
+                  Guardar cambios
                 </button>
               </div>
-            ))}
+            </div>
           </div>
         )}
 
-        <div className="card" style={{ marginTop: "auto" }}>
-          <div className="card-title">
-            <span>Servidor Propio (Rust)</span>
-          </div>
-          <div
-            style={{
-              fontFamily: "JetBrains Mono, monospace",
-              fontSize: 11.5,
-              color: "var(--text-secondary)",
-              wordBreak: "break-all",
-              marginBottom: 10,
-            }}
-          >
-            {config.server_url}
-          </div>
-          <button
-            className="btn btn-secondary btn-sm"
-            style={{ width: "100%" }}
-            onClick={() => setShowServerModal(true)}
-          >
-            <Server size={14} />
-            Configurar servidor / token
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="main-wrapper">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button
-              className="icon-btn mobile-menu-btn"
-              onClick={() => setSidebarOpen(true)}
-              title="Abrir panel de este equipo"
-            >
-              <Menu size={19} />
-            </button>
-            <span className="topbar-title">{config.device_name}</span>
-          </div>
-
-          <div className="topbar-right">
-            <span className="e2e-pill">
-              <Lock size={12} />
-              Cifrado E2E AES-256-GCM
-            </span>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowSettingsModal(true)}
-              title="Configuración general, grabaciones y calidad"
-            >
-              <Settings size={14} />
-              Configuración
-            </button>
-            <button
-              className="icon-btn"
-              onClick={toggleTheme}
-              title={theme === "dark" ? "Cambiar a tema claro" : "Cambiar a tema oscuro"}
-            >
-              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-            </button>
-          </div>
-        </header>
-
-        <main className="main-area">
-          <section className="connect-hero">
-            <h2>Controlar dispositivo remoto</h2>
-            <p>
-              Conéctate a cualquier equipo ingresando su ID de 9 dígitos. Video en tiempo
-              real, audio remoto, transferencia de archivos con Ctrl+C/Ctrl+V y cifrado
-              de extremo a extremo.
-            </p>
-            <form
-              className="connect-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                startConnection(targetIdInput, targetPinInput, true);
-              }}
-            >
-              <div className="input-with-icon">
-                <Laptop size={16} className="input-icon-left" />
+        {/* Server Settings Modal */}
+        {showServerModal && (
+          <div className="modal-backdrop" onClick={() => setShowServerModal(false)}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h3>
+                  <Server size={18} color="var(--accent)" />
+                  Configuración del Servidor Rust
+                </h3>
+                <button className="icon-btn" onClick={() => setShowServerModal(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="field">
+                <label>Nombre de este equipo</label>
                 <input
-                  placeholder="ID del dispositivo (ej. 482 910 374)"
-                  value={targetIdInput}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setTargetIdInput(nextVal);
-                    const clean = normalizeDeviceId(nextVal);
-                    const match = config.saved_devices.find((d) => d.id === clean);
-                    if (match?.pin) {
-                      setTargetPinInput(match.pin);
-                      setRememberPassword(true);
-                    }
-                  }}
+                  value={deviceNameDraft}
+                  onChange={(e) => setDeviceNameDraft(e.target.value)}
+                  placeholder="Ej. Laptop-David"
                 />
               </div>
-
-              <div className="input-with-icon">
-                <KeyRound size={16} className="input-icon-left" />
+              <div className="field">
+                <label>URL WebSocket del servidor (ws:// o wss://)</label>
                 <input
-                  type={showTargetPin ? "text" : "password"}
-                  placeholder="Contraseña o PIN"
-                  style={{ paddingRight: 38 }}
-                  value={targetPinInput}
-                  onChange={(e) => setTargetPinInput(e.target.value)}
+                  value={serverUrlDraft}
+                  onChange={(e) => setServerUrlDraft(e.target.value)}
+                  placeholder="ws://127.0.0.1:8080/ws"
                 />
-                <button
-                  type="button"
-                  className="icon-btn input-icon-right"
-                  onClick={() => setShowTargetPin((v) => !v)}
-                  title={showTargetPin ? "Ocultar" : "Mostrar"}
-                >
-                  {showTargetPin ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
               </div>
-
-              <button type="submit" className="btn btn-primary">
-                <Play size={15} />
-                Conectar
-              </button>
-            </form>
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-                marginTop: 10,
-                fontSize: 12.5,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={rememberPassword}
-                onChange={(e) => setRememberPassword(e.target.checked)}
-                style={{ width: 15, height: 15, accentColor: "var(--accent)", cursor: "pointer" }}
-              />
-              Recordar contraseña para este equipo (conexión directa)
-            </label>
-          </section>
-
-          <section>
-            <div className="section-header">
-              <h3>
-                Dispositivos guardados
-                <span className="count-badge">{config.saved_devices.length}</span>
-                {config.saved_devices.length > 0 && (
-                  <span className="status-pill online" style={{ fontSize: 11, padding: "2px 8px" }}>
-                    <span className="status-dot" />
-                    {onlineDevicesCount} en línea
-                  </span>
-                )}
-              </h3>
-
-              <div className="section-tools">
-                {config.saved_devices.length > 0 && (
-                  <>
-                    <button
-                      className="icon-btn"
-                      onClick={() =>
-                        void refreshDeviceStatuses(config.server_url, config.saved_devices)
-                      }
-                      title="Actualizar estado en línea"
-                      disabled={refreshingStatuses}
-                    >
-                      <RefreshCw size={15} />
-                    </button>
-                    <div className="input-with-icon">
-                      <Search size={14} className="input-icon-left" />
-                      <input
-                        type="search"
-                        className="search-input"
-                        placeholder="Buscar equipo..."
-                        value={deviceQuery}
-                        onChange={(e) => setDeviceQuery(e.target.value)}
-                      />
-                    </div>
-                  </>
-                )}
+              <div className="field">
+                <label>Token de autenticación del servidor (opcional)</label>
+                <input
+                  type="password"
+                  value={authTokenDraft}
+                  onChange={(e) => setAuthTokenDraft(e.target.value)}
+                  placeholder="Dejar vacío si el servidor está en modo abierto"
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
                 <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setShowAddDevice(true)}
+                  className="btn btn-secondary"
+                  onClick={() => setShowServerModal(false)}
                 >
-                  <Plus size={14} />
-                  Guardar equipo
+                  Cancelar
+                </button>
+                <button className="btn btn-primary" onClick={handleSaveServer}>
+                  Guardar y reconectar
                 </button>
               </div>
             </div>
+          </div>
+        )}
 
-            {config.saved_devices.length === 0 ? (
-              <div className="empty-state">
-                <div className="empty-state-icon">
-                  <Laptop size={24} />
-                </div>
-                <strong style={{ color: "var(--text-primary)", fontSize: 15 }}>
-                  Tu libreta de equipos está vacía
-                </strong>
-                <p style={{ fontSize: 13, maxWidth: 380 }}>
-                  Guarda tus PCs de oficina, casa o servidores con su contraseña o PIN
-                  para conectarte con un solo clic.
-                </p>
-                <button
-                  className="btn btn-primary btn-sm"
-                  style={{ marginTop: 4 }}
-                  onClick={() => setShowAddDevice(true)}
-                >
-                  <Plus size={14} />
-                  Agregar primer dispositivo
+        {/* Add Saved Device Modal */}
+        {showAddDevice && (
+          <div className="modal-backdrop" onClick={() => setShowAddDevice(false)}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <h3>Guardar dispositivo</h3>
+                <button className="icon-btn" onClick={() => setShowAddDevice(false)}>
+                  <X size={18} />
                 </button>
               </div>
-            ) : filteredDevices.length === 0 ? (
-              <div className="empty-state">
-                <p style={{ fontSize: 13 }}>
-                  No se encontraron dispositivos que coincidan con "{deviceQuery}".
-                </p>
+              <div className="field">
+                <label>Nombre</label>
+                <input
+                  value={newDevName}
+                  onChange={(e) => setNewDevName(e.target.value)}
+                  placeholder="Ej. PC Oficina"
+                />
               </div>
-            ) : (
-              <div className="devices-grid">
-                {filteredDevices.map((dev) => {
-                  const statusKnown = dev.id in deviceOnlineMap;
-                  const isOnline = Boolean(deviceOnlineMap[dev.id]);
-                  return (
-                    <div key={dev.id} className="device-tile">
-                      <div className="device-tile-head">
-                        <div className="device-avatar" style={{ position: "relative" }}>
-                          {dev.name.slice(0, 2).toUpperCase()}
-                          <span
-                            className={`device-presence-dot ${
-                              statusKnown ? (isOnline ? "online" : "offline") : "checking"
-                            }`}
-                          />
-                        </div>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="device-tile-name">{dev.name}</div>
-                          <div className="device-tile-id">{formatDeviceId(dev.id)}</div>
-                        </div>
-                        <span
-                          className={`status-pill ${
-                            statusKnown ? (isOnline ? "online" : "offline") : "connecting"
-                          }`}
-                          style={{ fontSize: 10.5, padding: "3px 8px", flexShrink: 0 }}
-                        >
-                          <span className="status-dot" />
-                          {statusKnown ? (isOnline ? "En línea" : "Sin conexión") : "..."}
-                        </span>
-                      </div>
-
-                      <div className="device-tile-meta">
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <KeyRound size={12} />
-                          {dev.pin ? "Acceso rápido guardado" : "Requiere aprobación"}
-                        </span>
-                      </div>
-
-                      <div className="device-tile-actions">
-                        <button
-                          className="btn btn-primary btn-sm"
-                          style={{ flex: 1 }}
-                          onClick={() => startConnection(dev.id, dev.pin ?? undefined)}
-                        >
-                          <Play size={13} />
-                          Conectar
-                        </button>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => handleDeleteDevice(dev.id)}
-                          title="Eliminar de la libreta"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+              <div className="field">
+                <label>ID de dispositivo (9 dígitos)</label>
+                <input
+                  value={newDevId}
+                  onChange={(e) => setNewDevId(e.target.value)}
+                  placeholder="123 456 789"
+                />
               </div>
-            )}
-          </section>
-        </main>
-      </div>
-
-      {/* Full App Settings Modal */}
-      {showSettingsModal && (
-        <SettingsModal
-          config={config}
-          appVersion={appVersion}
-          theme={theme}
-          autostartEnabled={autostartEnabled}
-          onToggleTheme={toggleTheme}
-          onCheckUpdates={() => checkAndAutoUpdate(true)}
-          onToggleAutostart={async (next) => {
-            try {
-              const res = await setAutostart(next);
-              setAutostartEnabled(res);
-              notify(
-                res
-                  ? "RemoteConnect iniciará automáticamente con Windows"
-                  : "Inicio automático con Windows desactivado"
-              );
-            } catch {
-              notify("No se pudo actualizar el inicio automático");
-            }
-          }}
-          onSavePreferences={async (prefs) => {
-            const updated = await updatePreferences(prefs);
-            setConfig(updated);
-            notify("Configuración guardada");
-          }}
-          onSaveServer={async (url, token, name) => {
-            const updated = await updateServerSettings(url, token, name);
-            setConfig(updated);
-            setServerUrlDraft(updated.server_url);
-            setAuthTokenDraft(updated.auth_token ?? "");
-            setDeviceNameDraft(updated.device_name);
-            notify("Configuración de servidor actualizada");
-          }}
-          onClose={() => setShowSettingsModal(false)}
-        />
-      )}
-
-      {/* Access Security, Custom Password, PIN & Default Permissions Modal */}
-      {showAccessModal && (
-        <div className="modal-backdrop" onClick={() => setShowAccessModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>
-                <Lock size={18} color="var(--accent)" />
-                Acceso, Contraseña y Permisos
-              </h3>
-              <button className="icon-btn" onClick={() => setShowAccessModal(false)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <label className="toggle-row">
-                <div>
-                  <strong>Acceso con PIN temporal</strong>
-                  <div className="toggle-desc">Código corto ideal para soporte rápido</div>
-                </div>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={pinEnabledDraft}
-                    onChange={(e) => setPinEnabledDraft(e.target.checked)}
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-              {pinEnabledDraft && (
-                <div className="field">
-                  <label>PIN (6 dígitos o personalizado)</label>
-                  <input
-                    value={pinDraft}
-                    onChange={(e) => setPinDraft(e.target.value)}
-                    placeholder="123456"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <label className="toggle-row">
-                <div>
-                  <strong>Acceso directo con contraseña fija</strong>
-                  <div className="toggle-desc">Conéctate sin aprobación manual</div>
-                </div>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={customPwEnabledDraft}
-                    onChange={(e) => setCustomPwEnabledDraft(e.target.checked)}
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-              {customPwEnabledDraft && (
-                <div className="field">
-                  <label>Tu contraseña permanente</label>
-                  <input
-                    type="password"
-                    value={customPwDraft}
-                    onChange={(e) => setCustomPwDraft(e.target.value)}
-                    placeholder="Elige una contraseña segura"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="card-title" style={{ marginBottom: 2 }}>
-                Permisos por defecto al conectarse
+              <div className="field">
+                <label>Contraseña o PIN de acceso (opcional)</label>
+                <input
+                  type="password"
+                  value={newDevPin}
+                  onChange={(e) => setNewDevPin(e.target.value)}
+                  placeholder="Contraseña fija o PIN"
+                />
               </div>
-              <label className="toggle-row">
-                <span>Control de mouse y teclado</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={permsDraft.allow_input}
-                    onChange={(e) =>
-                      setPermsDraft({ ...permsDraft, allow_input: e.target.checked })
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-              <label className="toggle-row">
-                <span>Escuchar audio remoto</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={permsDraft.allow_audio}
-                    onChange={(e) =>
-                      setPermsDraft({ ...permsDraft, allow_audio: e.target.checked })
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-              <label className="toggle-row">
-                <span>Portapapeles compartido (Ctrl+C / Ctrl+V)</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={permsDraft.allow_clipboard}
-                    onChange={(e) =>
-                      setPermsDraft({ ...permsDraft, allow_clipboard: e.target.checked })
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-              <label className="toggle-row">
-                <span>Transferencia de archivos</span>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={permsDraft.allow_file_transfer}
-                    onChange={(e) =>
-                      setPermsDraft({
-                        ...permsDraft,
-                        allow_file_transfer: e.target.checked,
-                      })
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setShowAccessModal(false)}
-              >
-                Cancelar
-              </button>
-              <button className="btn btn-primary" onClick={handleSaveAccess}>
-                Guardar cambios
-              </button>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setShowAddDevice(false)}
+                >
+                  Cancelar
+                </button>
+                <button className="btn btn-primary" onClick={handleAddDevice}>
+                  Guardar
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Server Settings Modal */}
-      {showServerModal && (
-        <div className="modal-backdrop" onClick={() => setShowServerModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>
-                <Server size={18} color="var(--accent)" />
-                Configuración del Servidor Rust
-              </h3>
-              <button className="icon-btn" onClick={() => setShowServerModal(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <div className="field">
-              <label>Nombre de este equipo</label>
-              <input
-                value={deviceNameDraft}
-                onChange={(e) => setDeviceNameDraft(e.target.value)}
-                placeholder="Ej. Laptop-David"
-              />
-            </div>
-            <div className="field">
-              <label>URL WebSocket del servidor (ws:// o wss://)</label>
-              <input
-                value={serverUrlDraft}
-                onChange={(e) => setServerUrlDraft(e.target.value)}
-                placeholder="ws://127.0.0.1:8080/ws"
-              />
-            </div>
-            <div className="field">
-              <label>Token de autenticación del servidor (opcional)</label>
-              <input
-                type="password"
-                value={authTokenDraft}
-                onChange={(e) => setAuthTokenDraft(e.target.value)}
-                placeholder="Dejar vacío si el servidor está en modo abierto"
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setShowServerModal(false)}
-              >
-                Cancelar
-              </button>
-              <button className="btn btn-primary" onClick={handleSaveServer}>
-                Guardar y reconectar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Add Saved Device Modal */}
-      {showAddDevice && (
-        <div className="modal-backdrop" onClick={() => setShowAddDevice(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Guardar dispositivo</h3>
-              <button className="icon-btn" onClick={() => setShowAddDevice(false)}>
-                <X size={18} />
-              </button>
-            </div>
-            <div className="field">
-              <label>Nombre</label>
-              <input
-                value={newDevName}
-                onChange={(e) => setNewDevName(e.target.value)}
-                placeholder="Ej. PC Oficina"
-              />
-            </div>
-            <div className="field">
-              <label>ID de dispositivo (9 dígitos)</label>
-              <input
-                value={newDevId}
-                onChange={(e) => setNewDevId(e.target.value)}
-                placeholder="123 456 789"
-              />
-            </div>
-            <div className="field">
-              <label>Contraseña o PIN de acceso (opcional)</label>
-              <input
-                type="password"
-                value={newDevPin}
-                onChange={(e) => setNewDevPin(e.target.value)}
-                placeholder="Contraseña fija o PIN"
-              />
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setShowAddDevice(false)}
-              >
-                Cancelar
-              </button>
-              <button className="btn btn-primary" onClick={handleAddDevice}>
-                Guardar
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
 
       </div>
 
@@ -1626,6 +1620,16 @@ function MainApp() {
             preferences={config.preferences}
             theme={theme}
             onToggleTheme={toggleTheme}
+            onRememberPin={async (deviceId, rememberedPin) => {
+              const existing = config.saved_devices.find((d) => d.id === deviceId);
+              const updatedList = await saveDevice({
+                id: deviceId,
+                name: existing?.name || formatDeviceId(deviceId),
+                pin: rememberedPin,
+                notes: existing?.notes || null,
+              });
+              setConfig((prev) => (prev ? { ...prev, saved_devices: updatedList } : prev));
+            }}
             onConnected={async ({ deviceId, hostName, pin }) => {
               const existing = config.saved_devices.find((d) => d.id === deviceId);
               const resolvedName = existing?.name || hostName || deviceId;
