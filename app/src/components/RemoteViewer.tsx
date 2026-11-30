@@ -932,18 +932,38 @@ export function RemoteViewer({
         cursorElRef.current.style.top = `${ny * 100}%`;
       }
 
-      // Smooth damped RustDesk-style auto-follow pan when zoomed
+      // Edge-push pan when zoomed: keep viewport completely still while cursor moves inside
+      // the visible area, and only pan once the cursor reaches the edges/corners of the screen.
       if (zoomRef.current > 1.02) {
         const z = zoomRef.current;
-        const maxPanX = (baseW * (z - 1)) / 2;
-        const maxPanY = (baseH * (z - 1)) / 2;
-        const targetPanX = Math.max(-maxPanX, Math.min(maxPanX, (0.5 - nx) * baseW * (z - 1)));
-        const targetPanY = Math.max(-maxPanY, Math.min(maxPanY, (0.5 - ny) * baseH * (z - 1)));
         const curPan = panRef.current;
-        const nextPanX = curPan.x + (targetPanX - curPan.x) * 0.2;
-        const nextPanY = curPan.y + (targetPanY - curPan.y) * 0.2;
-        if (Math.hypot(nextPanX - curPan.x, nextPanY - curPan.y) > 0.4) {
-          const nextPan = { x: nextPanX, y: nextPanY };
+        const stageW = stageRef.current?.clientWidth || baseW;
+        const stageH = stageRef.current?.clientHeight || baseH;
+        const halfVisW = stageW / 2;
+        const halfVisH = stageH / 2;
+        const marginX = Math.min(28, halfVisW * 0.12);
+        const marginY = Math.min(28, halfVisH * 0.12);
+        const limitX = Math.max(0, halfVisW - marginX);
+        const limitY = Math.max(0, halfVisH - marginY);
+
+        const cursorOffsetX = (nx - 0.5) * baseW * z + curPan.x;
+        const cursorOffsetY = (ny - 0.5) * baseH * z + curPan.y;
+
+        let rawPanX = curPan.x;
+        let rawPanY = curPan.y;
+        if (cursorOffsetX > limitX) {
+          rawPanX -= cursorOffsetX - limitX;
+        } else if (cursorOffsetX < -limitX) {
+          rawPanX += -limitX - cursorOffsetX;
+        }
+        if (cursorOffsetY > limitY) {
+          rawPanY -= cursorOffsetY - limitY;
+        } else if (cursorOffsetY < -limitY) {
+          rawPanY += -limitY - cursorOffsetY;
+        }
+
+        const nextPan = clampPan(z, rawPanX, rawPanY);
+        if (Math.hypot(nextPan.x - curPan.x, nextPan.y - curPan.y) > 0.25) {
           panRef.current = nextPan;
           applyTransformDom(z, nextPan.x, nextPan.y);
         }
