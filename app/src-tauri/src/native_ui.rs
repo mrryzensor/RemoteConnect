@@ -1138,7 +1138,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 ui.add(
                                     egui::Slider::new(
                                         &mut self.prefs_draft.default_bitrate_kbps,
-                                        500..=8000,
+                                        500..=20000,
                                     )
                                     .text("Bitrate H.264 (kbps)"),
                                 );

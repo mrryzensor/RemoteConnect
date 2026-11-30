@@ -1538,7 +1538,7 @@ fn update_preferences(
         preferences.recordings_dir = default_recordings_dir();
     }
     preferences.default_fps = preferences.default_fps.clamp(10, 60);
-    preferences.default_bitrate_kbps = preferences.default_bitrate_kbps.clamp(500, 8000);
+    preferences.default_bitrate_kbps = preferences.default_bitrate_kbps.clamp(500, 20_000);
     preferences.default_scale = preferences.default_scale.clamp(0.5, 1.0);
     preferences.widget_border_radius = preferences.widget_border_radius.clamp(0, 24);
     preferences.widget_opacity = preferences.widget_opacity.clamp(35, 100);

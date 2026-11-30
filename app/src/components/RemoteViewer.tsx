@@ -246,6 +246,8 @@ export function RemoteViewer({
   const [liveKbps, setLiveKbps] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
   const [transportMode, setTransportMode] = useState<"p2p" | "connecting">("connecting");
+  const [isLanP2p, setIsLanP2p] = useState(false);
+  const userAdjustedQualityRef = useRef(false);
   const [audioMuted, setAudioMuted] = useState(effectivePrefs.mute_audio_on_connect);
   const audioMutedRef = useRef(effectivePrefs.mute_audio_on_connect);
   const [voiceCallActive, setVoiceCallActive] = useState(false);
@@ -380,9 +382,25 @@ export function RemoteViewer({
       onDecoderError: (msg) => {
         flashToast(msg);
       },
-      onTransportChange: (mode) => {
+      onTransportChange: (mode, isLan) => {
         setTransportMode(mode);
-        if (mode === "p2p") {
+        const lan = Boolean(isLan);
+        setIsLanP2p(mode === "p2p" && lan);
+        if (mode === "p2p" && lan && !userAdjustedQualityRef.current) {
+          // Red local (LAN): activar calidad Ultra (16 Mbps, escala 100%) por defecto
+          const lanFps = Math.max(30, effectivePrefs.default_fps);
+          setFps(lanFps);
+          setBitrateKbps(16000);
+          setScale(1.0);
+          clientRef.current?.sendStreamConfig(
+            lanFps,
+            16000,
+            0,
+            1.0,
+            !isTouchDevice || touchMode === "cursor"
+          );
+          flashToast("Red local (LAN) detectada — Calidad Ultra (16 Mbps) activada");
+        } else if (mode === "p2p" && !lan) {
           flashToast("Conexión directa P2P activa (latencia mínima)");
         }
       },
@@ -1818,7 +1836,11 @@ export function RemoteViewer({
           <strong style={{ fontSize: 14 }}>{hostName}</strong>
           <span className="viewer-badge">
             <Zap size={11} />
-            {transportMode === "p2p" ? "P2P Directo" : "Conectando P2P..."}
+            {transportMode === "p2p"
+              ? isLanP2p
+                ? "P2P LAN"
+                : "P2P Directo"
+              : "Conectando P2P..."}
           </span>
           <span className="viewer-badge">
             <Lock size={11} />
@@ -2104,21 +2126,39 @@ export function RemoteViewer({
             <div className="viewer-settings-presets">
               <button
                 className="btn btn-secondary btn-sm"
-                onClick={() => applyStreamConfig(60, 2000, selectedDisplay, 0.75)}
+                onClick={() => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(60, 4000, selectedDisplay, 0.75);
+                }}
               >
                 60 FPS
               </button>
               <button
                 className="btn btn-secondary btn-sm"
-                onClick={() => applyStreamConfig(30, 2500, selectedDisplay, 1.0)}
+                onClick={() => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(30, 4000, selectedDisplay, 1.0);
+                }}
               >
                 30 FPS
               </button>
               <button
                 className="btn btn-secondary btn-sm"
-                onClick={() => applyStreamConfig(30, 5500, selectedDisplay, 1.0)}
+                onClick={() => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(30, 8000, selectedDisplay, 1.0);
+                }}
               >
-                Alta (5.5 Mbps)
+                Alta (8 Mbps)
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(60, 16000, selectedDisplay, 1.0);
+                }}
+              >
+                Ultra LAN (16 Mbps)
               </button>
             </div>
             <label className="viewer-settings-slider">
@@ -2129,9 +2169,10 @@ export function RemoteViewer({
                 max={60}
                 step={5}
                 value={fps}
-                onChange={(e) =>
-                  applyStreamConfig(Number(e.target.value), bitrateKbps, selectedDisplay, scale)
-                }
+                onChange={(e) => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(Number(e.target.value), bitrateKbps, selectedDisplay, scale);
+                }}
               />
             </label>
             <label className="viewer-settings-slider">
@@ -2139,12 +2180,13 @@ export function RemoteViewer({
               <input
                 type="range"
                 min={500}
-                max={8000}
-                step={250}
+                max={20000}
+                step={500}
                 value={bitrateKbps}
-                onChange={(e) =>
-                  applyStreamConfig(fps, Number(e.target.value), selectedDisplay, scale)
-                }
+                onChange={(e) => {
+                  userAdjustedQualityRef.current = true;
+                  applyStreamConfig(fps, Number(e.target.value), selectedDisplay, scale);
+                }}
               />
             </label>
             <label className="viewer-settings-slider">
@@ -2202,7 +2244,10 @@ export function RemoteViewer({
             <canvas
               ref={canvasRef}
               className="viewer-canvas"
-              style={{ touchAction: "none" }}
+              style={{
+                touchAction: "none",
+                imageRendering: zoom > 1.25 ? "-webkit-optimize-contrast" : "auto",
+              }}
               onMouseMove={handleMouseMove}
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}

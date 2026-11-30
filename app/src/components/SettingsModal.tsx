@@ -575,9 +575,11 @@ export function SettingsModal({
                     }
                   >
                     <option value={1500}>1.5 Mbps</option>
-                    <option value={2500}>2.5 Mbps (Recomendado)</option>
+                    <option value={2500}>2.5 Mbps (Equilibrado)</option>
                     <option value={4000}>4.0 Mbps (Alta)</option>
-                    <option value={5500}>5.5 Mbps (Máxima)</option>
+                    <option value={8000}>8.0 Mbps (Muy Alta)</option>
+                    <option value={12000}>12.0 Mbps (HD+)</option>
+                    <option value={16000}>16.0 Mbps (Ultra LAN)</option>
                   </select>
                 </div>
 

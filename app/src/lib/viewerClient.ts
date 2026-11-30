@@ -26,7 +26,7 @@ export interface ViewerCallbacks {
   onVideoFrame: (frame: VideoFrame) => void;
   onBitmapFrame?: (bitmap: ImageBitmap, width: number, height: number) => void;
   onDecoderError?: (message: string) => void;
-  onTransportChange?: (mode: "p2p" | "connecting") => void;
+  onTransportChange?: (mode: "p2p" | "connecting", isLan?: boolean) => void;
   onMetrics: (metrics: { rttMs?: number; bytesReceived?: number }) => void;
   onClipboard: (text: string) => void;
   onClipboardFiles: (files: ClipboardFileInfo[]) => void;
@@ -602,9 +602,11 @@ export class RemoteViewerClient {
       mediaDc.onopen = () => {
         if (this.rtcMediaDc !== mediaDc) return;
         this.p2pMediaReady = true;
-        this.cb.onTransportChange?.("p2p");
+        this.cb.onTransportChange?.("p2p", false);
         this.cb.onStatus("connected", "P2P Directo (DTLS/UDP) activo");
         this.requestKeyframe();
+        // Detect if the active WebRTC candidate pair is on the same LAN (private IP / mDNS host)
+        void this.detectLanConnection(pc);
       };
       mediaDc.onclose = () => {
         if (this.rtcMediaDc === mediaDc) {
@@ -626,6 +628,60 @@ export class RemoteViewerClient {
     } catch (err) {
       console.warn("WebRTC P2P negotiation failed:", err);
       this.closeP2p();
+    }
+  }
+
+  private async detectLanConnection(pc: RTCPeerConnection) {
+    try {
+      const stats = await pc.getStats();
+      const candidates = new Map<string, { type?: string; ip?: string }>();
+      let selectedPair: { localCandidateId?: string; remoteCandidateId?: string } | null = null;
+
+      stats.forEach((report) => {
+        if (report.type === "local-candidate" || report.type === "remote-candidate") {
+          candidates.set(report.id, {
+            type: report.candidateType as string | undefined,
+            ip: (report.address || report.ip) as string | undefined,
+          });
+        } else if (
+          report.type === "candidate-pair" &&
+          (report.nominated || report.state === "succeeded")
+        ) {
+          if (!selectedPair || report.nominated) {
+            selectedPair = {
+              localCandidateId: report.localCandidateId as string | undefined,
+              remoteCandidateId: report.remoteCandidateId as string | undefined,
+            };
+          }
+        }
+      });
+
+      if (!selectedPair) return;
+      const pair = selectedPair as { localCandidateId?: string; remoteCandidateId?: string };
+      const remote = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId) : undefined;
+      const local = pair.localCandidateId ? candidates.get(pair.localCandidateId) : undefined;
+      const isPrivateIp = (ip?: string) => {
+        if (!ip) return false;
+        return (
+          ip.endsWith(".local") ||
+          ip.startsWith("192.168.") ||
+          ip.startsWith("10.") ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
+          ip.startsWith("fe80:") ||
+          ip.startsWith("fd") ||
+          ip === "127.0.0.1" ||
+          ip === "::1"
+        );
+      };
+      const isLan =
+        (remote?.type === "host" && local?.type === "host") ||
+        isPrivateIp(remote?.ip);
+      if (isLan && this.rtcPc === pc && this.p2pMediaReady) {
+        this.cb.onTransportChange?.("p2p", true);
+        this.cb.onStatus("connected", "P2P Red Local (Ultra HD)");
+      }
+    } catch {
+      // ignore stats errors on unsupported webviews
     }
   }
 

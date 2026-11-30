@@ -366,7 +366,7 @@ impl H264ScreenCapturer {
         fps: u8,
         force_keyframe: bool,
     ) -> Result<Option<EncodedVideoFrame>> {
-        let bitrate_bps = bitrate_kbps.clamp(400, 12_000) * 1000;
+        let bitrate_bps = bitrate_kbps.clamp(400, 25_000) * 1000;
         self.ensure_encoder(dst_w, dst_h, bitrate_bps, (fps.clamp(5, 60)) as f32)?;
 
         let encoder = self.encoder.as_mut().unwrap();

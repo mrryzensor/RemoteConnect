@@ -31,9 +31,9 @@ use crate::send_encrypted_session_msg;
 
 /// Safe chunk payload size for SCTP DataChannels over Internet UDP (lowers retransmit stalls).
 const P2P_CHUNK_SIZE: usize = 16 * 1024;
-/// Maximum SCTP send buffer before backpressure kicks in (prevents multi-second bufferbloat!).
-const P2P_MAX_BUFFERED_BYTES: usize = 128 * 1024;
-const P2P_RESUME_BUFFERED_BYTES: usize = 64 * 1024;
+/// Maximum SCTP send buffer before backpressure kicks in (headroom for 16-20 Mbps LAN keyframes).
+const P2P_MAX_BUFFERED_BYTES: usize = 384 * 1024;
+const P2P_RESUME_BUFFERED_BYTES: usize = 160 * 1024;
 
 pub struct P2pManager {
     session_id: String,

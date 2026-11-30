@@ -1141,7 +1141,7 @@ fn handle_session_message(
             };
             sess.settings
                 .bitrate_kbps
-                .store(target_bitrate.clamp(400, 12_000), Ordering::Relaxed);
+                .store(target_bitrate.clamp(400, 25_000), Ordering::Relaxed);
             sess.settings.scale_x100.store(
                 (scale.clamp(0.35, 1.0) * 100.0).round() as u8,
                 Ordering::Relaxed,
