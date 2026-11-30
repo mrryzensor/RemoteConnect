@@ -72,6 +72,10 @@ interface AndroidVoiceBridge {
   setMuted: (muted: boolean) => void;
 }
 
+interface AndroidClipboardBridge {
+  openGboardImagePaste: () => void;
+}
+
 function getAndroidRecorder(): AndroidRecorderBridge | undefined {
   return (window as unknown as { AndroidRecorder?: AndroidRecorderBridge }).AndroidRecorder;
 }
@@ -82,6 +86,10 @@ function getAndroidHostUi(): AndroidHostUiBridge | undefined {
 
 function getAndroidVoice(): AndroidVoiceBridge | undefined {
   return (window as unknown as { AndroidVoice?: AndroidVoiceBridge }).AndroidVoice;
+}
+
+function getAndroidClipboard(): AndroidClipboardBridge | undefined {
+  return (window as unknown as { AndroidClipboard?: AndroidClipboardBridge }).AndroidClipboard;
 }
 
 interface Props {
@@ -142,8 +150,11 @@ export function RemoteViewer({
     if (z <= 1.01) return { x: 0, y: 0 };
     const baseW = fitSizeRef.current?.width || stageRef.current?.clientWidth || 800;
     const baseH = fitSizeRef.current?.height || stageRef.current?.clientHeight || 450;
-    const maxPanX = (baseW * (z - 1)) / 2;
-    const maxPanY = (baseH * (z - 1)) / 2;
+    const stageW = stageRef.current?.clientWidth || baseW;
+    const stageH = stageRef.current?.clientHeight || baseH;
+    const maxPanX = Math.max(0, (baseW * z - stageW) / 2);
+    const extraBottom = baseH * z > stageH ? 14 : 0;
+    const maxPanY = Math.max(0, (baseH * z - stageH) / 2 + extraBottom);
     return {
       x: Math.max(-maxPanX, Math.min(maxPanX, px)),
       y: Math.max(-maxPanY, Math.min(maxPanY, py)),
@@ -1749,6 +1760,18 @@ export function RemoteViewer({
               >
                 ⌨ Teclado
               </button>
+              {getAndroidClipboard() && (
+                <button
+                  type="button"
+                  className="fullscreen-handle-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    getAndroidClipboard()?.openGboardImagePaste();
+                  }}
+                >
+                  📷 Imagen
+                </button>
+              )}
             </>
           )}
         </div>
@@ -2339,6 +2362,15 @@ export function RemoteViewer({
             >
               ⌨ Teclado
             </button>
+            {getAndroidClipboard() && (
+              <button
+                className="skey-btn accent"
+                onClick={() => getAndroidClipboard()?.openGboardImagePaste()}
+                title="Pegar imagen desde el portapapeles de Gboard"
+              >
+                📷 Imagen
+              </button>
+            )}
             <button
               className="skey-btn"
               onClick={() => {

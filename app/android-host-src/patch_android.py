@@ -74,8 +74,10 @@ def main() -> None:
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -94,10 +96,12 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ContentInfoCompat
@@ -171,6 +175,7 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidHostBridge(), "AndroidHost")
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
+    webView.addJavascriptInterface(AndroidClipboardBridge(), "AndroidClipboard")
 
     // Enable native Gboard / Android rich-content image paste directly into the WebView
     ViewCompat.setOnReceiveContentListener(
@@ -565,6 +570,86 @@ class MainActivity : TauriActivity() {{
     @JavascriptInterface
     fun setMuted(muted: Boolean) {{
       voiceMicMuted.set(muted)
+    }}
+  }}
+
+  private fun sendClipboardImageUri(uri: Uri) {{
+    thread(start = true, name = "rc-gboard-paste") {{
+      try {{
+        val mime = contentResolver.getType(uri) ?: "image/png"
+        val ext = when {{
+          mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+          mime.contains("webp") -> "webp"
+          mime.contains("gif") -> "gif"
+          else -> "png"
+        }}
+        val fileName = "gboard-${{System.currentTimeMillis()}}.$ext"
+        val bytes = contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
+        if (bytes != null && bytes.isNotEmpty() && bytes.size <= 15 * 1024 * 1024) {{
+          val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+          val safeMime = mime.replace("'", "")
+          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','$safeMime','$b64')")
+        }}
+      }} catch (_: Exception) {{
+        runOnUiThread {{
+          Toast.makeText(this@MainActivity, "No se pudo leer la imagen", Toast.LENGTH_SHORT).show()
+        }}
+      }}
+    }}
+  }}
+
+  inner class AndroidClipboardBridge {{
+    @JavascriptInterface
+    fun openGboardImagePaste() {{
+      runOnUiThread {{
+        var dialog: AlertDialog? = null
+        val editText = AppCompatEditText(this@MainActivity).apply {{
+          hint = "Toca una imagen en tu teclado Gboard..."
+          setPadding(36, 28, 36, 28)
+        }}
+
+        // AppCompatEditText natively advertises image/* to Gboard via OnReceiveContentListener!
+        ViewCompat.setOnReceiveContentListener(
+          editText,
+          arrayOf("image/*", "image/png", "image/jpeg", "image/webp", "image/gif")
+        ) {{ _, payload ->
+          val split = payload.partition {{ item -> item.uri != null }}
+          val uriContent: ContentInfoCompat? = split.first
+          if (uriContent != null) {{
+            val clip = uriContent.clip
+            for (i in 0 until clip.itemCount) {{
+              val uri = clip.getItemAt(i).uri ?: continue
+              sendClipboardImageUri(uri)
+            }}
+            dialog?.dismiss()
+          }}
+          split.second
+        }}
+
+        val builder = AlertDialog.Builder(this@MainActivity)
+          .setTitle("Pegar imagen en PC remota")
+          .setView(editText)
+          .setNegativeButton("Cerrar", null)
+
+        // If Android's system clipboard already holds an image URI, offer 1-tap paste too
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipUri = cm?.primaryClip?.let {{ c ->
+          if (c.itemCount > 0) c.getItemAt(0).uri else null
+        }}
+        if (clipUri != null) {{
+          builder.setPositiveButton("Pegar última imagen") {{ _, _ ->
+            sendClipboardImageUri(clipUri)
+          }}
+        }}
+
+        dialog = builder.create()
+        dialog.setOnShowListener {{
+          editText.requestFocus()
+          val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+          imm?.showSoftInput(editText, InputMethodManager.SHOW_IMPLICIT)
+        }}
+        dialog.show()
+      }}
     }}
   }}
 
