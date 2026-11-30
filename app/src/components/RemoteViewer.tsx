@@ -10,6 +10,7 @@ import {
   EyeOff,
   FolderOpen,
   Hand,
+  Image as ImageIcon,
   Keyboard,
   Lock,
   Maximize,
@@ -1794,7 +1795,8 @@ export function RemoteViewer({
                     getAndroidClipboard()?.openGboardImagePaste();
                   }}
                 >
-                  📷 Imagen
+                  <ImageIcon size={12} />
+                  Imagen
                 </button>
               )}
             </>
@@ -2395,8 +2397,10 @@ export function RemoteViewer({
                 className="skey-btn accent"
                 onClick={() => getAndroidClipboard()?.openGboardImagePaste()}
                 title="Pegar imagen desde el portapapeles de Gboard"
+                style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
               >
-                📷 Imagen
+                <ImageIcon size={13} />
+                Imagen
               </button>
             )}
             <button

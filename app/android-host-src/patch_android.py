@@ -592,7 +592,7 @@ class MainActivity : TauriActivity() {{
   private fun sendClipboardImageUri(uri: Uri) {{
     thread(start = true, name = "rc-gboard-paste") {{
       try {{
-        // Decode via BitmapFactory, cap resolution to 1920px, and encode as clean JPEG (fast & 100% valid!)
+        // Decode via BitmapFactory, cap resolution to 1920px, and encode as 100% standard PNG
         var bmp: Bitmap? = contentResolver.openInputStream(uri)?.use {{ input ->
           BitmapFactory.decodeStream(input)
         }}
@@ -610,16 +610,16 @@ class MainActivity : TauriActivity() {{
             bmp = scaled
           }}
           val baos = ByteArrayOutputStream()
-          bmp.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+          bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
           bmp.recycle()
           baos.toByteArray()
         }} else {{
           contentResolver.openInputStream(uri)?.use {{ it.readBytes() }}
         }}
-        val fileName = "gboard-${{System.currentTimeMillis()}}.jpg"
-        if (imgBytes != null && imgBytes.isNotEmpty() && imgBytes.size <= 10 * 1024 * 1024) {{
+        val fileName = "gboard-${{System.currentTimeMillis()}}.png"
+        if (imgBytes != null && imgBytes.isNotEmpty() && imgBytes.size <= 15 * 1024 * 1024) {{
           val b64 = Base64.encodeToString(imgBytes, Base64.NO_WRAP)
-          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','image/jpeg','$b64')")
+          evalJs("window.__onAndroidImagePaste && window.__onAndroidImagePaste('$fileName','image/png','$b64')")
         }} else {{
           runOnUiThread {{
             Toast.makeText(this@MainActivity, "Imagen vacía o demasiado grande", Toast.LENGTH_SHORT).show()
