@@ -218,14 +218,45 @@ fn spawn_input_worker() -> std::sync::mpsc::Sender<InputAction> {
             warn!("Failed to initialize InputController on dedicated thread");
             return;
         };
-        while let Ok(action) = rx.recv() {
+        let mut pending_next: Option<InputAction> = None;
+        loop {
+            let action = match pending_next.take() {
+                Some(a) => a,
+                None => match rx.recv() {
+                    Ok(a) => a,
+                    Err(_) => break,
+                },
+            };
             match action {
                 InputAction::MouseMove {
-                    x,
-                    y,
-                    bounds,
-                    wake_settings,
+                    mut x,
+                    mut y,
+                    mut bounds,
+                    mut wake_settings,
                 } => {
+                    // Coalesce any queued MouseMove events so the cursor NEVER builds up backlog
+                    // or feels sticky — always jump straight to the latest (x, y) immediately!
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            InputAction::MouseMove {
+                                x: nx,
+                                y: ny,
+                                bounds: nb,
+                                wake_settings: nw,
+                            } => {
+                                x = nx;
+                                y = ny;
+                                bounds = nb;
+                                if nw.is_some() {
+                                    wake_settings = nw;
+                                }
+                            }
+                            other => {
+                                pending_next = Some(other);
+                                break;
+                            }
+                        }
+                    }
                     ctrl.move_mouse(x, y, bounds);
                     // Wake capture thread AFTER SendInput completes so we capture the NEW cursor position!
                     if let Some(st) = wake_settings {

@@ -9,6 +9,8 @@ use crate::capture::DisplayBounds;
 #[cfg(target_os = "windows")]
 mod win_mouse {
     use std::mem;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     use remoteconnect_protocol::MouseBtn;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
@@ -22,21 +24,38 @@ mod win_mouse {
 
     use crate::capture::DisplayBounds;
 
+    static CACHED_VDESK: Mutex<Option<((f64, f64, f64, f64), Instant)>> = Mutex::new(None);
+
+    fn virtual_desk_metrics() -> (f64, f64, f64, f64) {
+        if let Ok(mut guard) = CACHED_VDESK.lock() {
+            if let Some((vals, ts)) = *guard {
+                if ts.elapsed() < Duration::from_secs(2) {
+                    return vals;
+                }
+            }
+            let vals = unsafe {
+                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f64;
+                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f64;
+                let vw = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2) - 1) as f64;
+                let vh = (GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2) - 1) as f64;
+                (vx, vy, vw, vh)
+            };
+            *guard = Some((vals, Instant::now()));
+            return vals;
+        }
+        (0.0, 0.0, 1919.0, 1079.0)
+    }
+
     /// Convert normalized `[0.0..1.0]` coordinates on `bounds` into exact Win32
     /// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` `[0..65535]` coordinates.
     /// Pixel-exact at 100%, 125%, 150%, 175%, 200% DPI scaling and multi-monitor setups.
     fn to_virtual_desk_coords(norm_x: f64, norm_y: f64, bounds: DisplayBounds) -> (i32, i32) {
         let px = bounds.x as f64 + norm_x.clamp(0.0, 1.0) * (bounds.width.saturating_sub(1) as f64);
         let py = bounds.y as f64 + norm_y.clamp(0.0, 1.0) * (bounds.height.saturating_sub(1) as f64);
-        unsafe {
-            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN) as f64;
-            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN) as f64;
-            let vw = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2) - 1) as f64;
-            let vh = (GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2) - 1) as f64;
-            let dx = (((px - vx) * 65535.0) / vw).round().clamp(0.0, 65535.0) as i32;
-            let dy = (((py - vy) * 65535.0) / vh).round().clamp(0.0, 65535.0) as i32;
-            (dx, dy)
-        }
+        let (vx, vy, vw, vh) = virtual_desk_metrics();
+        let dx = (((px - vx) * 65535.0) / vw).round().clamp(0.0, 65535.0) as i32;
+        let dy = (((py - vy) * 65535.0) / vh).round().clamp(0.0, 65535.0) as i32;
+        (dx, dy)
     }
 
     pub fn move_mouse(norm_x: f64, norm_y: f64, bounds: DisplayBounds) {
@@ -99,20 +118,31 @@ mod win_mouse {
 
 pub struct InputController {
     enigo: Enigo,
+    #[cfg(target_os = "windows")]
+    last_desktop_sync: std::time::Instant,
 }
 
 impl InputController {
     pub fn new() -> anyhow::Result<Self> {
         let enigo = Enigo::new(&Settings::default())
             .map_err(|e| anyhow::anyhow!("Failed to initialize input controller: {:?}", e))?;
-        Ok(Self { enigo })
+        Ok(Self {
+            enigo,
+            #[cfg(target_os = "windows")]
+            last_desktop_sync: std::time::Instant::now() - std::time::Duration::from_secs(5),
+        })
     }
 
     pub fn move_mouse(&mut self, norm_x: f64, norm_y: f64, bounds: DisplayBounds) {
         #[cfg(target_os = "windows")]
         {
-            crate::win_gdi::keep_display_awake();
-            let _ = crate::win_gdi::sync_thread_to_input_desktop();
+            // Only check desktop switch & keep-awake every 500ms instead of 120x/sec!
+            // Eliminates ~480 Win32 kernel calls/sec that caused cursor stutter & backlog.
+            if self.last_desktop_sync.elapsed() >= std::time::Duration::from_millis(500) {
+                self.last_desktop_sync = std::time::Instant::now();
+                crate::win_gdi::keep_display_awake();
+                let _ = crate::win_gdi::sync_thread_to_input_desktop();
+            }
             win_mouse::move_mouse(norm_x, norm_y, bounds);
             return;
         }

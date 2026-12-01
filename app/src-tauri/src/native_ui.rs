@@ -129,6 +129,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         retry_pin: String,
         remember_retry_pin: bool,
         last_mouse_sent: Instant,
+        last_mouse_pos: (f64, f64),
         mouse_down: [bool; 3],
         is_fullscreen: bool,
         mod_ctrl: bool,
@@ -521,6 +522,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 retry_pin: resolved_pin.unwrap_or_default(),
                 remember_retry_pin: true,
                 last_mouse_sent: Instant::now(),
+                last_mouse_pos: (-1.0, -1.0),
                 mouse_down: [false; 3],
                 is_fullscreen: false,
                 mod_ctrl: false,
@@ -881,11 +883,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                             let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
                             if let Some(pos) = pointer_pos {
                                 if rect.contains(pos) {
-                                    ctx.set_cursor_icon(egui::CursorIcon::None);
+                                    // Keep the 0ms native OS hardware cursor visible (AnyDesk/RustDesk style)
+                                    // so pointer movement is 100% fluid at native monitor refresh rate.
                                     let nx = ((pos.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
                                     let ny = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0) as f64;
-                                    if v.last_mouse_sent.elapsed() >= Duration::from_millis(8) {
+                                    let moved = (nx - v.last_mouse_pos.0).abs() > 1e-5
+                                        || (ny - v.last_mouse_pos.1).abs() > 1e-5;
+                                    if moved && v.last_mouse_sent.elapsed() >= Duration::from_millis(6) {
                                         v.last_mouse_sent = Instant::now();
+                                        v.last_mouse_pos = (nx, ny);
                                         v.handle.send_mouse_move(nx, ny);
                                     }
 

@@ -906,15 +906,39 @@ export function RemoteViewer({
     return "left";
   };
 
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingMoveTimerRef = useRef<number | null>(null);
+
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!permissions.allow_input) return;
     if (isTouchDevice && touchMode === "cursor") return;
     if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
-    const now = performance.now();
-    if (now - lastMoveSentRef.current < 8) return; // ~120 Hz ultra-smooth mouse
-    lastMoveSentRef.current = now;
     const { x, y } = getNormalizedCoords(e);
-    clientRef.current?.sendMouseMove(x, y);
+    const now = performance.now();
+    const elapsed = now - lastMoveSentRef.current;
+    if (elapsed >= 8) {
+      if (pendingMoveTimerRef.current !== null) {
+        window.clearTimeout(pendingMoveTimerRef.current);
+        pendingMoveTimerRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      lastMoveSentRef.current = now;
+      clientRef.current?.sendMouseMove(x, y);
+    } else {
+      // Trailing-edge coalescing: guarantee the exact final resting pixel is always sent
+      pendingMoveRef.current = { x, y };
+      if (pendingMoveTimerRef.current === null) {
+        pendingMoveTimerRef.current = window.setTimeout(() => {
+          pendingMoveTimerRef.current = null;
+          const pos = pendingMoveRef.current;
+          if (pos) {
+            pendingMoveRef.current = null;
+            lastMoveSentRef.current = performance.now();
+            clientRef.current?.sendMouseMove(pos.x, pos.y);
+          }
+        }, Math.max(1, 8 - elapsed));
+      }
+    }
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
