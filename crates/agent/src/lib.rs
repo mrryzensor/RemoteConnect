@@ -6,6 +6,7 @@ mod win_gdi;
 pub mod files;
 pub mod input;
 pub mod p2p;
+pub mod viewer;
 pub mod voice;
 
 use std::collections::HashMap;

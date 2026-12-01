@@ -10,8 +10,11 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
     use std::time::{Duration, Instant};
 
     use eframe::egui::{self, Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, Vec2};
+    use remoteconnect_agent::viewer::{
+        start_native_viewer, NativeViewerConfig, NativeViewerHandle,
+    };
     use remoteconnect_agent::{start_agent, AgentConfig, AgentEvent, AgentHandle};
-    use remoteconnect_protocol::{generate_pin, normalize_device_id, SessionPermissions};
+    use remoteconnect_protocol::{generate_pin, normalize_device_id, MouseBtn, SessionPermissions};
     use tokio::sync::mpsc;
 
     use crate::{autostart, default_recordings_dir, shortcut, AppConfig, SavedDevice, UserPreferences};
@@ -48,6 +51,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         }
     }
 
+    #[allow(dead_code)]
     fn server_ws_to_http(ws_url: &str) -> String {
         let s = ws_url
             .replacen("wss://", "https://", 1)
@@ -66,6 +70,63 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         General,
         Media,
         Server,
+    }
+
+    struct ActiveNativeViewer {
+        target_id: String,
+        handle: NativeViewerHandle,
+        texture: Option<egui::TextureHandle>,
+        last_frame_seq: u64,
+        fps: u8,
+        bitrate_kbps: u32,
+        selected_display: usize,
+        scale: f32,
+        audio_muted: bool,
+        show_chat: bool,
+        chat_input: String,
+        retry_pin: String,
+        remember_retry_pin: bool,
+        last_mouse_sent: Instant,
+        mouse_down: [bool; 3],
+    }
+
+    fn egui_key_to_code(key: egui::Key) -> Option<(&'static str, &'static str)> {
+        use egui::Key as K;
+        Some(match key {
+            K::A => ("KeyA", "a"), K::B => ("KeyB", "b"), K::C => ("KeyC", "c"),
+            K::D => ("KeyD", "d"), K::E => ("KeyE", "e"), K::F => ("KeyF", "f"),
+            K::G => ("KeyG", "g"), K::H => ("KeyH", "h"), K::I => ("KeyI", "i"),
+            K::J => ("KeyJ", "j"), K::K => ("KeyK", "k"), K::L => ("KeyL", "l"),
+            K::M => ("KeyM", "m"), K::N => ("KeyN", "n"), K::O => ("KeyO", "o"),
+            K::P => ("KeyP", "p"), K::Q => ("KeyQ", "q"), K::R => ("KeyR", "r"),
+            K::S => ("KeyS", "s"), K::T => ("KeyT", "t"), K::U => ("KeyU", "u"),
+            K::V => ("KeyV", "v"), K::W => ("KeyW", "w"), K::X => ("KeyX", "x"),
+            K::Y => ("KeyY", "y"), K::Z => ("KeyZ", "z"),
+            K::Num0 => ("Digit0", "0"), K::Num1 => ("Digit1", "1"), K::Num2 => ("Digit2", "2"),
+            K::Num3 => ("Digit3", "3"), K::Num4 => ("Digit4", "4"), K::Num5 => ("Digit5", "5"),
+            K::Num6 => ("Digit6", "6"), K::Num7 => ("Digit7", "7"), K::Num8 => ("Digit8", "8"),
+            K::Num9 => ("Digit9", "9"),
+            K::Enter => ("Enter", "Enter"),
+            K::Backspace => ("Backspace", "Backspace"),
+            K::Tab => ("Tab", "Tab"),
+            K::Escape => ("Escape", "Escape"),
+            K::Space => ("Space", " "),
+            K::Delete => ("Delete", "Delete"),
+            K::Insert => ("Insert", "Insert"),
+            K::Home => ("Home", "Home"),
+            K::End => ("End", "End"),
+            K::PageUp => ("PageUp", "PageUp"),
+            K::PageDown => ("PageDown", "PageDown"),
+            K::ArrowUp => ("ArrowUp", "ArrowUp"),
+            K::ArrowDown => ("ArrowDown", "ArrowDown"),
+            K::ArrowLeft => ("ArrowLeft", "ArrowLeft"),
+            K::ArrowRight => ("ArrowRight", "ArrowRight"),
+            K::F1 => ("F1", "F1"), K::F2 => ("F2", "F2"), K::F3 => ("F3", "F3"),
+            K::F4 => ("F4", "F4"), K::F5 => ("F5", "F5"), K::F6 => ("F6", "F6"),
+            K::F7 => ("F7", "F7"), K::F8 => ("F8", "F8"), K::F9 => ("F9", "F9"),
+            K::F10 => ("F10", "F10"), K::F11 => ("F11", "F11"), K::F12 => ("F12", "F12"),
+            _ => return None,
+        })
     }
 
     struct NativeRemoteApp {
@@ -105,6 +166,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
 
         show_chat: bool,
         chat_input: String,
+        active_viewer: Option<ActiveNativeViewer>,
     }
 
     impl NativeRemoteApp {
@@ -150,6 +212,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 new_dev_pin: String::new(),
                 show_chat: false,
                 chat_input: String::new(),
+                active_viewer: None,
             };
             app.restart_agent();
             app
@@ -255,14 +318,439 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             });
         }
 
-        fn launch_web_viewer(&self, device_id: Option<&str>) {
-            let base = server_ws_to_http(&self.cfg.server_url);
-            let url = match device_id.map(normalize_device_id).filter(|s| !s.is_empty()) {
-                Some(id) => format!("{}?connect={}", base, id),
-                None => base,
+        fn open_native_viewer(
+            &mut self,
+            ctx: &egui::Context,
+            device_id: &str,
+            pin: Option<String>,
+        ) {
+            let clean = normalize_device_id(device_id);
+            if clean.is_empty() {
+                self.notify("Ingresa un ID de dispositivo válido");
+                return;
+            }
+            if let Some(prev) = self.active_viewer.take() {
+                prev.handle.disconnect();
+            }
+            let resolved_pin = pin.filter(|s| !s.trim().is_empty()).or_else(|| {
+                self.cfg
+                    .saved_devices
+                    .iter()
+                    .find(|d| d.id == clean)
+                    .and_then(|d| d.pin.clone())
+            });
+            let ctx_c = ctx.clone();
+            let handle = start_native_viewer(
+                &self.rt,
+                NativeViewerConfig {
+                    server_url: self.cfg.server_url.clone(),
+                    target_device_id: clean.clone(),
+                    viewer_name: self.cfg.device_name.clone(),
+                    pin: resolved_pin.clone(),
+                    auth_token: self.cfg.auth_token.clone(),
+                    initial_fps: self.cfg.preferences.default_fps.max(30),
+                    initial_bitrate_kbps: self.cfg.preferences.default_bitrate_kbps.max(4000),
+                    initial_scale: self.cfg.preferences.default_scale,
+                    mute_audio_on_connect: self.cfg.preferences.mute_audio_on_connect,
+                },
+                move || ctx_c.request_repaint(),
+            );
+            self.active_viewer = Some(ActiveNativeViewer {
+                target_id: clean,
+                handle,
+                texture: None,
+                last_frame_seq: 0,
+                fps: self.cfg.preferences.default_fps.max(30),
+                bitrate_kbps: self.cfg.preferences.default_bitrate_kbps.max(4000),
+                selected_display: 0,
+                scale: self.cfg.preferences.default_scale,
+                audio_muted: self.cfg.preferences.mute_audio_on_connect,
+                show_chat: false,
+                chat_input: String::new(),
+                retry_pin: resolved_pin.unwrap_or_default(),
+                remember_retry_pin: true,
+                last_mouse_sent: Instant::now(),
+                mouse_down: [false; 3],
+            });
+        }
+
+        fn render_native_viewer(&mut self, ctx: &egui::Context) {
+            let mut close_viewer = false;
+            let mut retry_req: Option<(String, Option<String>, bool)> = None;
+
+            let Some(v) = self.active_viewer.as_mut() else {
+                return;
             };
-            open_url_or_path(&url);
-            self.notify("Abriendo visor en el navegador predeterminado...");
+
+            let (
+                status,
+                status_detail,
+                host_name,
+                displays,
+                permissions,
+                p2p_ok,
+                live_fps,
+                live_kbps,
+                rtt_ms,
+                voice_active,
+                voice_muted,
+                chat_msgs,
+                new_frame,
+            ) = {
+                let mut st = v.handle.state.lock().unwrap();
+                let frame = if st.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0) > v.last_frame_seq {
+                    st.latest_frame.take()
+                } else {
+                    None
+                };
+                (
+                    st.status.clone(),
+                    st.status_detail.clone(),
+                    st.host_name.clone(),
+                    st.displays.clone(),
+                    st.permissions,
+                    st.p2p_connected,
+                    st.live_fps,
+                    st.live_kbps,
+                    st.rtt_ms,
+                    st.voice_active,
+                    st.voice_muted,
+                    st.chat_messages.clone(),
+                    frame,
+                )
+            };
+
+            if let Some(frame) = new_frame {
+                v.last_frame_seq = frame.seq;
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width, frame.height],
+                    &frame.rgba,
+                );
+                match &mut v.texture {
+                    Some(tex) => tex.set(color_img, egui::TextureOptions::LINEAR),
+                    None => {
+                        v.texture = Some(ctx.load_texture(
+                            "rc-native-remote-frame",
+                            color_img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+            }
+
+            let danger = Color32::from_rgb(239, 68, 68);
+            let success = Color32::from_rgb(34, 197, 94);
+            let muted = if self.dark_mode {
+                Color32::from_rgb(148, 163, 184)
+            } else {
+                Color32::from_rgb(100, 116, 139)
+            };
+
+            egui::TopBottomPanel::top("native_viewer_toolbar")
+                .exact_height(46.0)
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.label(RichText::new(&host_name).strong().size(14.0));
+                        ui.label(
+                            RichText::new(if p2p_ok { "⚡ P2P Directo" } else { "Conectando P2P..." })
+                                .size(11.5)
+                                .color(if p2p_ok { success } else { muted }),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} FPS  {} kbps{}",
+                                live_fps,
+                                live_kbps,
+                                rtt_ms.map(|r| format!("  {} ms", r)).unwrap_or_default()
+                            ))
+                            .font(FontId::monospace(11.0))
+                            .color(muted),
+                        );
+
+                        if displays.len() > 1 {
+                            egui::ComboBox::from_id_salt("native_disp_sel")
+                                .selected_text(format!("Pantalla {}", v.selected_display + 1))
+                                .show_ui(ui, |ui| {
+                                    for (idx, d) in displays.iter().enumerate() {
+                                        if ui
+                                            .selectable_value(
+                                                &mut v.selected_display,
+                                                idx,
+                                                format!("Pantalla {} ({}x{})", idx + 1, d.width, d.height),
+                                            )
+                                            .clicked()
+                                        {
+                                            v.handle.send_stream_config(
+                                                v.fps,
+                                                v.bitrate_kbps,
+                                                idx,
+                                                v.scale,
+                                                true,
+                                            );
+                                        }
+                                    }
+                                });
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("✕ Desconectar").color(Color32::WHITE),
+                                    )
+                                    .fill(danger),
+                                )
+                                .clicked()
+                            {
+                                close_viewer = true;
+                            }
+
+                            if ui.button("Ultra 60 FPS").clicked() {
+                                v.fps = 60;
+                                v.bitrate_kbps = 16000;
+                                v.scale = 1.0;
+                                v.handle.send_stream_config(60, 16000, v.selected_display, 1.0, true);
+                            }
+
+                            if ui.button(if v.show_chat { "Ocultar Chat" } else { "Chat" }).clicked() {
+                                v.show_chat = !v.show_chat;
+                            }
+
+                            if voice_active {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Colgar").color(Color32::WHITE),
+                                        )
+                                        .fill(danger),
+                                    )
+                                    .clicked()
+                                {
+                                    v.handle.end_voice_call();
+                                }
+                                if ui
+                                    .button(if voice_muted { "Activar Mic" } else { "Silenciar Mic" })
+                                    .clicked()
+                                {
+                                    v.handle.set_voice_muted(!voice_muted);
+                                }
+                            } else if ui.button("Voz").clicked() {
+                                v.handle.start_voice_call();
+                            }
+
+                            if permissions.allow_audio {
+                                if ui
+                                    .button(if v.audio_muted { "Audio: Off" } else { "Audio: On" })
+                                    .clicked()
+                                {
+                                    v.audio_muted = !v.audio_muted;
+                                    v.handle.set_audio_muted(v.audio_muted);
+                                }
+                            }
+                        });
+                    });
+                });
+
+            if v.show_chat {
+                egui::SidePanel::right("native_viewer_chat")
+                    .default_width(280.0)
+                    .show(ctx, |ui| {
+                        ui.label(RichText::new("Chat P2P Directo").strong().size(13.0));
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.available_height() - 44.0).max(120.0))
+                            .show(ui, |ui| {
+                                for (sender, text, is_self) in &chat_msgs {
+                                    let who = if *is_self { "Tú" } else { sender.as_str() };
+                                    ui.label(RichText::new(format!("{}: {}", who, text)).size(12.0));
+                                }
+                            });
+                        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut v.chat_input)
+                                        .hint_text("Escribe un mensaje...")
+                                        .desired_width(ui.available_width() - 62.0),
+                                );
+                                if ui.button("Enviar").clicked()
+                                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                {
+                                    let txt = v.chat_input.trim().to_string();
+                                    if !txt.is_empty() {
+                                        v.handle.send_chat(self.cfg.device_name.clone(), txt);
+                                        v.chat_input.clear();
+                                    }
+                                }
+                            });
+                        });
+                    });
+            }
+
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(Color32::from_rgb(2, 6, 23)))
+                .show(ctx, |ui| {
+                    if status != "connected" {
+                        ui.centered_and_justified(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(40.0);
+                                let title = match status.as_str() {
+                                    "waiting_approval" => "Esperando aprobación del equipo remoto...",
+                                    "disconnected" => "Desconectado",
+                                    _ => "Estableciendo túnel P2P directo...",
+                                };
+                                ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(&status_detail).size(13.0).color(muted));
+                                if status == "disconnected" {
+                                    ui.add_space(14.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut v.retry_pin)
+                                            .hint_text("Ingresa PIN o contraseña")
+                                            .password(true)
+                                            .desired_width(260.0),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.checkbox(
+                                        &mut v.remember_retry_pin,
+                                        "Recordar contraseña para este equipo",
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Reintentar conexión").color(Color32::WHITE),
+                                                )
+                                                .fill(Color32::from_rgb(2, 132, 199)),
+                                            )
+                                            .clicked()
+                                        {
+                                            let p = v.retry_pin.trim().to_string();
+                                            retry_req = Some((
+                                                v.target_id.clone(),
+                                                if p.is_empty() { None } else { Some(p) },
+                                                v.remember_retry_pin,
+                                            ));
+                                        }
+                                        if ui.button("Solicitar aprobación").clicked() {
+                                            retry_req = Some((v.target_id.clone(), None, false));
+                                        }
+                                        if ui.button("Volver al panel").clicked() {
+                                            close_viewer = true;
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    } else if let Some(tex) = &v.texture {
+                        let avail = ui.available_size();
+                        let tex_sz = tex.size_vec2();
+                        let aspect = (tex_sz.x / tex_sz.y.max(1.0)).max(0.1);
+                        let (draw_w, draw_h) = if avail.x / avail.y.max(1.0) > aspect {
+                            (avail.y * aspect, avail.y)
+                        } else {
+                            (avail.x, avail.x / aspect)
+                        };
+                        let pad_x = ((avail.x - draw_w) * 0.5).max(0.0);
+                        let pad_y = ((avail.y - draw_h) * 0.5).max(0.0);
+                        let rect = egui::Rect::from_min_size(
+                            ui.min_rect().min + egui::vec2(pad_x, pad_y),
+                            egui::vec2(draw_w, draw_h),
+                        );
+                        ui.put(
+                            rect,
+                            egui::Image::from_texture(egui::load::SizedTexture::new(
+                                tex.id(),
+                                egui::vec2(draw_w, draw_h),
+                            )),
+                        );
+
+                        if permissions.allow_input && !v.show_chat {
+                            let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+                            if let Some(pos) = pointer_pos {
+                                if rect.contains(pos) {
+                                    ctx.set_cursor_icon(egui::CursorIcon::None);
+                                    let nx = ((pos.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                                    let ny = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0) as f64;
+                                    if v.last_mouse_sent.elapsed() >= Duration::from_millis(8) {
+                                        v.last_mouse_sent = Instant::now();
+                                        v.handle.send_mouse_move(nx, ny);
+                                    }
+
+                                    let btns = [
+                                        (egui::PointerButton::Primary, MouseBtn::Left, 0usize),
+                                        (egui::PointerButton::Secondary, MouseBtn::Right, 1usize),
+                                        (egui::PointerButton::Middle, MouseBtn::Middle, 2usize),
+                                    ];
+                                    for (eb, mb, idx) in btns {
+                                        let is_down = ctx.input(|i| i.pointer.button_down(eb));
+                                        if is_down != v.mouse_down[idx] {
+                                            v.mouse_down[idx] = is_down;
+                                            v.handle.send_mouse_button(mb, is_down, nx, ny);
+                                        }
+                                    }
+
+                                    let scroll = ctx.input(|i| i.raw_scroll_delta);
+                                    if scroll.x.abs() > 0.5 || scroll.y.abs() > 0.5 {
+                                        v.handle.send_mouse_scroll(
+                                            (scroll.x / 20.0).round() as i32,
+                                            (-scroll.y / 20.0).round() as i32,
+                                        );
+                                    }
+                                }
+                            }
+
+                            // Forward keyboard events directly to remote PC
+                            let events = ctx.input(|i| i.events.clone());
+                            for ev in events {
+                                match ev {
+                                    egui::Event::Key { key, pressed, .. } => {
+                                        if let Some((code, k)) = egui_key_to_code(key) {
+                                            v.handle.send_key_event(code.into(), k.into(), pressed);
+                                        }
+                                    }
+                                    egui::Event::Text(txt) => {
+                                        for ch in txt.chars() {
+                                            if !ch.is_ascii_alphanumeric() && !ch.is_control() {
+                                                let s = ch.to_string();
+                                                v.handle.send_key_event(String::new(), s.clone(), true);
+                                                v.handle.send_key_event(String::new(), s, false);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Esperando primer frame H.264...").color(muted));
+                        });
+                    }
+                });
+
+            if let Some((tid, new_pin, remember)) = retry_req {
+                if remember {
+                    if let Some(pw) = &new_pin {
+                        if let Some(existing) = self.cfg.saved_devices.iter_mut().find(|d| d.id == tid) {
+                            existing.pin = Some(pw.clone());
+                        } else {
+                            self.cfg.saved_devices.push(SavedDevice {
+                                id: tid.clone(),
+                                name: format_id(&tid),
+                                pin: Some(pw.clone()),
+                                notes: None,
+                            });
+                        }
+                        self.cfg.save();
+                    }
+                }
+                self.open_native_viewer(ctx, &tid, new_pin);
+            } else if close_viewer {
+                if let Some(prev) = self.active_viewer.take() {
+                    prev.handle.disconnect();
+                }
+            }
         }
 
         fn switch_to_webview(&mut self, ctx: &egui::Context) {
@@ -333,6 +821,11 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
     impl eframe::App for NativeRemoteApp {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             self.apply_theme(ctx);
+            if self.active_viewer.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                self.render_native_viewer(ctx);
+                return;
+            }
             ctx.request_repaint_after(Duration::from_millis(250));
 
             let accent = if self.dark_mode {
@@ -773,18 +1266,19 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                             .iter_mut()
                                             .find(|d| d.id == clean_id)
                                         {
-                                            existing.pin = Some(pw);
+                                            existing.pin = Some(pw.clone());
                                         } else {
                                             self.cfg.saved_devices.push(SavedDevice {
                                                 id: clean_id.clone(),
                                                 name: format_id(&clean_id),
-                                                pin: Some(pw),
+                                                pin: Some(pw.clone()),
                                                 notes: None,
                                             });
                                         }
                                         self.cfg.save();
                                     }
-                                    self.launch_web_viewer(Some(&id));
+                                    let pw_opt = if pw.is_empty() { None } else { Some(pw) };
+                                    self.open_native_viewer(ctx, &id, pw_opt);
                                 }
                             });
                             ui.add_space(6.0);
@@ -886,7 +1380,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                     )
                                                     .clicked()
                                                 {
-                                                    self.launch_web_viewer(Some(&dev.id));
+                                                    let did = dev.id.clone();
+                                                    let dpin = dev.pin.clone();
+                                                    self.open_native_viewer(ctx, &did, dpin);
                                                 }
                                                 if ui.button("Eliminar").clicked() {
                                                     to_delete = Some(dev.id.clone());
