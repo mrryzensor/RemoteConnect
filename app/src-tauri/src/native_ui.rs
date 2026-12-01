@@ -87,6 +87,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         last_mouse_sent: Instant,
         mouse_down: [bool; 3],
         is_fullscreen: bool,
+        mod_ctrl: bool,
+        mod_shift: bool,
+        mod_alt: bool,
     }
 
     fn egui_key_to_code(key: egui::Key) -> Option<(&'static str, &'static str)> {
@@ -476,6 +479,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 last_mouse_sent: Instant::now(),
                 mouse_down: [false; 3],
                 is_fullscreen: false,
+                mod_ctrl: false,
+                mod_shift: false,
+                mod_alt: false,
             });
         }
 
@@ -862,8 +868,27 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 }
                             }
 
+                            // Sync modifier keys (Ctrl, Shift, Alt) from egui::Modifiers since egui
+                            // does not emit Event::Key for standalone modifier keys.
+                            let (focused, mods, events) =
+                                ctx.input(|i| (i.focused, i.modifiers, i.events.clone()));
+                            let want_ctrl = focused && mods.ctrl;
+                            let want_shift = focused && mods.shift;
+                            let want_alt = focused && mods.alt;
+                            if want_ctrl != v.mod_ctrl {
+                                v.mod_ctrl = want_ctrl;
+                                v.handle.send_key_event("ControlLeft".into(), "Control".into(), want_ctrl);
+                            }
+                            if want_shift != v.mod_shift {
+                                v.mod_shift = want_shift;
+                                v.handle.send_key_event("ShiftLeft".into(), "Shift".into(), want_shift);
+                            }
+                            if want_alt != v.mod_alt {
+                                v.mod_alt = want_alt;
+                                v.handle.send_key_event("AltLeft".into(), "Alt".into(), want_alt);
+                            }
+
                             // Forward keyboard events directly to remote PC
-                            let events = ctx.input(|i| i.events.clone());
                             for ev in events {
                                 match ev {
                                     egui::Event::Key { key, pressed, .. } => {

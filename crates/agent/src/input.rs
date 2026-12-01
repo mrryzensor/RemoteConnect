@@ -203,14 +203,30 @@ impl InputController {
 
     /// Synthesize Ctrl+V (or Cmd+V on macOS) so a clipboard-transferred file pastes directly.
     pub fn trigger_paste(&mut self) {
-        #[cfg(target_os = "macos")]
-        let modifier = Key::Meta;
-        #[cfg(not(target_os = "macos"))]
-        let modifier = Key::Control;
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_gdi::keep_display_awake();
+            let _ = crate::win_gdi::sync_thread_to_input_desktop();
+            // Ensure no stray Win/Alt/Shift modifier turns Ctrl+V into Win+Ctrl+V (Audio flyout)
+            let _ = self.enigo.key(Key::Meta, Direction::Release);
+            let _ = self.enigo.key(Key::Alt, Direction::Release);
+            let _ = self.enigo.key(Key::Shift, Direction::Release);
+            let _ = self.enigo.key(Key::Control, Direction::Press);
+            let _ = self.enigo.key(Key::Other(b'V' as u32), Direction::Click);
+            let _ = self.enigo.key(Key::Control, Direction::Release);
+            return;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let modifier = Key::Meta;
+            #[cfg(not(target_os = "macos"))]
+            let modifier = Key::Control;
 
-        let _ = self.enigo.key(modifier, Direction::Press);
-        let _ = self.enigo.key(Key::Unicode('v'), Direction::Click);
-        let _ = self.enigo.key(modifier, Direction::Release);
+            let _ = self.enigo.key(modifier, Direction::Press);
+            let _ = self.enigo.key(Key::Unicode('v'), Direction::Click);
+            let _ = self.enigo.key(modifier, Direction::Release);
+        }
     }
 }
 
