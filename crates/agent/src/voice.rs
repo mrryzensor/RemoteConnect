@@ -22,7 +22,18 @@ pub const PACKET_VOICE_PCM: u8 = 0x05;
 /// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
 /// on local speakers (+WASAPI output latency + room reverb tail) so speaker bleed never
 /// bounces back or causes infinite echo / acoustic feedback screech.
-const ECHO_SUPPRESS_TAIL_MS: u64 = 420;
+const ECHO_SUPPRESS_TAIL_MS: u64 = 500;
+
+fn is_loopback_or_stereo_mix(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("stereo mix")
+        || low.contains("mezcla estéreo")
+        || low.contains("mezcla estereo")
+        || low.contains("what u hear")
+        || low.contains("loopback")
+        || low.contains("wave out")
+        || low.contains("mixage")
+}
 
 pub fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -51,9 +62,23 @@ pub fn spawn_mic_capture(
 
     std::thread::spawn(move || {
         let host = cpal::default_host();
-        let Some(device) = host.default_input_device() else {
-            warn!("No microphone input device available for voice call");
-            return;
+        // Pick a real physical microphone and explicitly reject "Stereo Mix / Mezcla estéreo"
+        // or virtual loopback devices that would feed speaker output back into an infinite loop!
+        let default_dev = host.default_input_device();
+        let device = match default_dev {
+            Some(d) if !is_loopback_or_stereo_mix(&d.name().unwrap_or_default()) => d,
+            _ => {
+                let fallback = host.input_devices().ok().and_then(|mut devs| {
+                    devs.find(|d| !is_loopback_or_stereo_mix(&d.name().unwrap_or_default()))
+                });
+                match fallback {
+                    Some(d) => d,
+                    None => {
+                        warn!("No physical microphone input device available (only loopback/Stereo Mix found)");
+                        return;
+                    }
+                }
+            }
         };
 
         let Ok(supported) = device.default_input_config() else {
@@ -78,21 +103,36 @@ pub fn spawn_mic_capture(
         let target_samples = ((VOICE_SAMPLE_RATE as usize) * 40) / 1000; // 640 samples = 40ms
         let mut accum: Vec<u8> = Vec::with_capacity(target_samples * 2);
         let mut phase: f64 = 0.0;
-        let mut max_abs: i32 = 0;
+        let mut energy_sum: f64 = 0.0;
+        let mut energy_count: usize = 0;
+        let mut noise_floor_rms: f64 = 0.012;
         let mut hp_prev_x: f32 = 0.0;
         let mut hp_prev_y: f32 = 0.0;
 
         let push_mono = move |mono_samples: &[f32],
                               accum: &mut Vec<u8>,
                               phase: &mut f64,
-                              max_abs: &mut i32,
+                              energy_sum: &mut f64,
+                              energy_count: &mut usize,
+                              noise_floor_rms: &mut f64,
                               hp_x: &mut f32,
                               hp_y: &mut f32,
                               is_muted: bool,
                               tx_c: &mpsc::UnboundedSender<VoiceChunk>| {
-            if is_muted {
+            let speaker_active = playback_duck_ms
+                .as_ref()
+                .map(|ts| {
+                    now_epoch_ms().saturating_sub(ts.load(Ordering::Relaxed))
+                        < ECHO_SUPPRESS_TAIL_MS
+                })
+                .unwrap_or(false);
+
+            // Clear `accum` immediately whenever muted OR speaker is actively playing (+reverb tail),
+            // so ZERO echo samples ever leak into the first chunk after playback finishes!
+            if is_muted || speaker_active {
                 accum.clear();
-                *max_abs = 0;
+                *energy_sum = 0.0;
+                *energy_count = 0;
                 return;
             }
             let len = mono_samples.len();
@@ -105,31 +145,32 @@ pub fn spawn_mic_capture(
                 let i1 = (i0 + 1).min(len - 1);
                 let frac = (idx - (i0 as f64)) as f32;
                 let raw_s = mono_samples[i0] + (mono_samples[i1] - mono_samples[i0]) * frac;
-                // 1-pole high-pass filter (~100 Hz at 16 kHz) removes DC offset & 50/60 Hz ground hum
-                let s = raw_s - *hp_x + 0.96 * *hp_y;
+                // 1-pole high-pass filter (~130 Hz at 16 kHz) removes DC offset & 50/60 Hz ground hum
+                let s = (raw_s - *hp_x + 0.95 * *hp_y).clamp(-1.0, 1.0);
                 *hp_x = raw_s;
                 *hp_y = s;
-                let sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                let a = (sample as i32).abs();
-                if a > *max_abs {
-                    *max_abs = a;
-                }
+                *energy_sum += (s as f64) * (s as f64);
+                *energy_count += 1;
+                let sample = (s * 32767.0) as i16;
                 accum.extend_from_slice(&sample.to_le_bytes());
                 idx += ratio;
 
                 if accum.len() >= target_samples * 2 {
                     let payload = std::mem::take(accum);
-                    let peak = *max_abs;
-                    *max_abs = 0;
-                    // Acoustic echo suppressor: duck mic while remote voice plays on local speakers
-                    let speaker_active = playback_duck_ms
-                        .as_ref()
-                        .map(|ts| {
-                            now_epoch_ms().saturating_sub(ts.load(Ordering::Relaxed))
-                                < ECHO_SUPPRESS_TAIL_MS
-                        })
-                        .unwrap_or(false);
-                    if !speaker_active && peak > 450 {
+                    let rms = if *energy_count > 0 {
+                        (*energy_sum / (*energy_count as f64)).sqrt()
+                    } else {
+                        0.0
+                    };
+                    *energy_sum = 0.0;
+                    *energy_count = 0;
+
+                    // Adaptive noise floor: tracks constant mic static/hum without opening the gate
+                    if rms < *noise_floor_rms * 1.6 {
+                        *noise_floor_rms = (*noise_floor_rms * 0.92 + rms * 0.08).clamp(0.006, 0.06);
+                    }
+                    let gate_threshold = (*noise_floor_rms * 2.4).max(0.018);
+                    if rms > gate_threshold {
                         let _ = tx_c.send(VoiceChunk {
                             sample_rate: VOICE_SAMPLE_RATE,
                             channels: 1,
@@ -163,7 +204,9 @@ pub fn spawn_mic_capture(
                             &mono_buf,
                             &mut accum,
                             &mut phase,
-                            &mut max_abs,
+                            &mut energy_sum,
+                            &mut energy_count,
+                            &mut noise_floor_rms,
                             &mut hp_prev_x,
                             &mut hp_prev_y,
                             is_muted,
@@ -194,7 +237,9 @@ pub fn spawn_mic_capture(
                             &mono_buf,
                             &mut accum,
                             &mut phase,
-                            &mut max_abs,
+                            &mut energy_sum,
+                            &mut energy_count,
+                            &mut noise_floor_rms,
                             &mut hp_prev_x,
                             &mut hp_prev_y,
                             is_muted,
@@ -225,7 +270,9 @@ pub fn spawn_mic_capture(
                             &mono_buf,
                             &mut accum,
                             &mut phase,
-                            &mut max_abs,
+                            &mut energy_sum,
+                            &mut energy_count,
+                            &mut noise_floor_rms,
                             &mut hp_prev_x,
                             &mut hp_prev_y,
                             is_muted,

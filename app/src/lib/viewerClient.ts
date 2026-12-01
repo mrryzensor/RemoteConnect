@@ -104,6 +104,7 @@ export class RemoteViewerClient {
   private voiceAudioCtx: AudioContext | null = null;
   private nextVoiceTime = 0;
   private lastVoicePlaybackMs = 0;
+  private voiceActive = false;
 
   constructor(private readonly cb: ViewerCallbacks) {}
 
@@ -817,7 +818,7 @@ export class RemoteViewerClient {
         this.requestKeyframe();
       }
     } else if (packetType === PACKET_AUDIO_PCM16) {
-      if (this.audioMuted || plain.length <= 7) return;
+      if (this.audioMuted || this.voiceActive || plain.length <= 7) return;
       this.playAudioPacket(plain.subarray(1));
     } else if (packetType === PACKET_VOICE_PCM) {
       if (plain.length <= 6) return;
@@ -1018,6 +1019,17 @@ export class RemoteViewerClient {
 
       case "voice_call_control": {
         const action = String(msg.action || "");
+        if (action === "start" || action === "accept") {
+          this.voiceActive = true;
+          if (this.audioCtx && this.audioCtx.state === "running") {
+            this.audioCtx.suspend().catch(() => {});
+          }
+        } else if (action === "end") {
+          this.voiceActive = false;
+          if (this.audioCtx && this.audioCtx.state === "suspended" && !this.audioMuted) {
+            this.audioCtx.resume().catch(() => {});
+          }
+        }
         if (action) {
           this.cb.onVoiceCallControl?.(action);
         }
@@ -1077,6 +1089,17 @@ export class RemoteViewerClient {
   }
 
   sendVoiceControl(action: "start" | "accept" | "end" | "mute" | "unmute") {
+    if (action === "start" || action === "accept") {
+      this.voiceActive = true;
+      if (this.audioCtx && this.audioCtx.state === "running") {
+        this.audioCtx.suspend().catch(() => {});
+      }
+    } else if (action === "end") {
+      this.voiceActive = false;
+      if (this.audioCtx && this.audioCtx.state === "suspended" && !this.audioMuted) {
+        this.audioCtx.resume().catch(() => {});
+      }
+    }
     void this.sendEncrypted({ kind: "voice_call_control", action });
   }
 
@@ -1094,8 +1117,8 @@ export class RemoteViewerClient {
   sendVoicePcm(sampleRate: number, channels: number, pcmBytes: Uint8Array) {
     if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
     if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
-    // Anti-echo ducking on viewer side: suppress outgoing mic while remote voice is playing locally
-    if (performance.now() - this.lastVoicePlaybackMs < 240) return;
+    // Anti-echo ducking on viewer side: suppress outgoing mic while remote voice is playing locally (+480ms tail)
+    if (performance.now() - this.lastVoicePlaybackMs < 480) return;
     const pkt = new Uint8Array(6 + pcmBytes.byteLength);
     pkt[0] = PACKET_VOICE_PCM;
     const view = new DataView(pkt.buffer);
