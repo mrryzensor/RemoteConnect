@@ -1851,6 +1851,26 @@ pub fn run() {
     // Parse Windows Service / Headless SYSTEM Agent CLI modes before single-instance / GUI
     #[cfg(target_os = "windows")]
     {
+        // Clean up any leftover `*.exe.old*` files from previous self-updates once the old process exits
+        std::thread::spawn(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for delay_ms in [1200u64, 3000u64] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        if let Ok(entries) = std::fs::read_dir(dir) {
+                            for entry in entries.flatten() {
+                                let name = entry.file_name();
+                                let s = name.to_string_lossy().to_ascii_lowercase();
+                                if s.contains(".exe.old") {
+                                    let _ = std::fs::remove_file(entry.path());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
         let args: Vec<String> = std::env::args().collect();
         let mut cfg_dir_arg: Option<String> = None;
         for i in 0..args.len() {
