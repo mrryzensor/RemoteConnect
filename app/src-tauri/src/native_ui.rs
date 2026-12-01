@@ -972,23 +972,23 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             };
 
             if self.dark_mode {
-                visuals.panel_fill = Color32::from_rgb(9, 13, 22); // --bg-app
-                visuals.window_fill = Color32::from_rgb(14, 20, 34); // --bg-sidebar
-                visuals.extreme_bg_color = Color32::from_rgb(11, 16, 29); // --bg-input
-                visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(19, 27, 46);
+                visuals.panel_fill = Color32::from_rgb(10, 14, 26); // --bg-app
+                visuals.window_fill = Color32::from_rgb(16, 22, 43); // --bg-sidebar
+                visuals.extreme_bg_color = Color32::from_rgb(11, 16, 32); // --bg-input
+                visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(20, 28, 54);
                 visuals.widgets.noninteractive.fg_stroke =
                     Stroke::new(1.0, Color32::from_rgb(248, 250, 252));
-                visuals.widgets.inactive.bg_fill = Color32::from_rgb(24, 34, 56);
-                visuals.widgets.hovered.bg_fill = Color32::from_rgb(30, 44, 72);
-                visuals.widgets.active.bg_fill = Color32::from_rgb(14, 165, 233);
-                visuals.selection.bg_fill = Color32::from_rgb(2, 132, 199);
+                visuals.widgets.inactive.bg_fill = Color32::from_rgb(24, 34, 64);
+                visuals.widgets.hovered.bg_fill = Color32::from_rgb(33, 46, 84);
+                visuals.widgets.active.bg_fill = Color32::from_rgb(68, 194, 183);
+                visuals.selection.bg_fill = Color32::from_rgb(45, 57, 143);
             } else {
-                visuals.panel_fill = Color32::from_rgb(243, 246, 251);
+                visuals.panel_fill = Color32::from_rgb(244, 246, 251);
                 visuals.window_fill = Color32::from_rgb(255, 255, 255);
-                visuals.extreme_bg_color = Color32::from_rgb(241, 245, 249);
-                visuals.widgets.inactive.bg_fill = Color32::from_rgb(241, 245, 249);
-                visuals.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 240);
-                visuals.selection.bg_fill = Color32::from_rgb(2, 132, 199);
+                visuals.extreme_bg_color = Color32::from_rgb(239, 243, 250);
+                visuals.widgets.inactive.bg_fill = Color32::from_rgb(239, 243, 250);
+                visuals.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 245);
+                visuals.selection.bg_fill = Color32::from_rgb(45, 57, 143);
             }
 
             visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
@@ -1035,14 +1035,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             ctx.request_repaint_after(Duration::from_millis(250));
 
             let accent = if self.dark_mode {
-                Color32::from_rgb(56, 189, 248)
+                Color32::from_rgb(68, 194, 183)
             } else {
-                Color32::from_rgb(2, 132, 199)
+                Color32::from_rgb(45, 57, 143)
             };
             let muted = Color32::from_rgb(148, 163, 184);
-            let success = Color32::from_rgb(34, 197, 94);
-            let danger = Color32::from_rgb(239, 68, 68);
-            let warning = Color32::from_rgb(245, 158, 11);
+            let success = Color32::from_rgb(68, 194, 183);
+            let danger = Color32::from_rgb(241, 94, 61);
+            let warning = Color32::from_rgb(247, 196, 48);
 
             let (status, sessions, pending, toast) = {
                 let mut st = self.shared.lock().unwrap();

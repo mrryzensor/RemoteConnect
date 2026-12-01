@@ -1,0 +1,1373 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RemoteConnect — Escritorio Remoto P2P Cifrado E2E</title>
+  <meta name="description" content="Controla tus equipos Windows y Android con video H.264 a 60 FPS, conexión directa P2P WebRTC y cifrado de extremo a extremo AES-256-GCM." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -56 4085.69 4085.69'%3E%3Cellipse cx='2022.04' cy='1961.93' rx='1540' ry='1480' fill='%23FFFFFF'/%3E%3Cpath fill='%232D398F' d='M2022.04 440.19c872.97,0 1580.64,681.3 1580.64,1521.74 0,840.43 -707.68,1521.74 -1580.64,1521.74 -872.97,0 -1580.64,-681.31 -1580.64,-1521.74 0,-840.43 707.68,-1521.74 1580.64,-1521.74z'/%3E%3Cpath fill='%23F15E3D' d='M2211 4.03c-158.49,38.22 -132.23,191.03 -132.1,359.93 0.32,424.82 267.43,56.5 891.01,595.38 213.74,184.7 375.35,469.91 438.64,794.01 16.23,83.12 33.5,125.34 86.99,164.09 61.78,44.75 121.63,36.17 208.18,35.97 143.12,-0.33 327.19,36.59 371.96,-122.9 34.79,-123.97 -95.76,-482.11 -141.77,-588.68 -229.09,-530.72 -741.86,-1006.17 -1305.09,-1167.95 -84.26,-24.21 -330.79,-90.82 -417.82,-69.84z'/%3E%3Cpath fill='%2344C2B7' d='M161.45 2022.38c-171.1,23.21 -178.92,150.22 -146.2,315.05 52.47,264.27 149.09,485.13 288.12,701.43 32.3,50.25 65.76,95.9 101.68,142.25 183.49,236.76 405.03,418.73 671.66,568.3 101.77,57.09 228.89,107.66 349.2,145.47 84.63,26.59 325.99,89.25 418.41,77.07 190.51,-25.1 160.58,-236.52 160.93,-337.41 0.3,-91.27 1.92,-144.81 -42.77,-203.97 -38.12,-50.45 -100.28,-57.81 -178.18,-71.8 -471.33,-84.66 -902.33,-467 -1071.06,-907.59 -108.69,-283.8 -24.33,-433.03 -306.48,-431.95 -70.46,0.27 -182.1,-5.43 -245.32,3.15z'/%3E%3Cpath fill='%23F7C430' d='M2079.96 3647.72c0.36,120.68 -14.09,215.62 68.1,283 64.49,52.87 132.32,48.8 226.84,30.59 452.99,-87.23 797.02,-249.72 1114.54,-567.41 285.14,-285.29 518.77,-659.4 586.61,-1094.87 13.82,-88.75 20.2,-164.65 -33.96,-222.59 -60.51,-64.74 -129.07,-56.66 -239.47,-56.63 -184.83,0.05 -319.6,-25.77 -359.33,167.62 -66.19,322.13 -190.13,568.42 -420.54,785.92 -191.26,180.54 -369.3,283.42 -635.8,366.13 -118.29,36.71 -220.63,10.26 -283.82,125.3 -30.39,55.33 -23.39,110.4 -23.18,182.94z'/%3E%3Cpath fill='%237A39CB' d='M1767.12 5.63c-273.04,37.27 -532.6,132.97 -735,251.55 -174.24,102.09 -279.39,191.62 -413.8,324.94 -105.19,104.34 -138.29,136.52 -232.58,262.13 -196.84,262.21 -312.4,535.31 -374.61,865.23 -37.25,197.53 71.53,244.23 237.39,244.03 171.31,-0.2 320.44,30.42 395.5,-93.22 32.07,-52.83 31.95,-128.57 49.98,-193.94 19.29,-69.95 38.04,-126.11 61.59,-189.05 117.21,-313.16 416.83,-629.26 723.1,-759.82 187.18,-79.8 197.23,-70.52 384.82,-109.84 163.53,-34.28 141.79,-190.35 142.11,-355.79 0.3,-161.38 -19.98,-276.06 -238.5,-246.23z'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #070a15;
+      --bg-elev: #0e1428;
+      --bg-card: rgba(17, 23, 46, 0.80);
+      --bg-glass: rgba(10, 14, 30, 0.78);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(68, 194, 183, 0.42);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #44c2b7;
+      --accent-2: #2d398f;
+      --green: #44c2b7;
+      --green-soft: rgba(68, 194, 183, 0.14);
+      --orange: #f15e3d;
+      --teal: #44c2b7;
+      --yellow: #f7c430;
+      --purple: #7a39cb;
+      --indigo: #2d398f;
+      --shadow: 0 24px 60px rgba(0, 0, 0, 0.48);
+      --radius: 18px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f5f7fc;
+      --bg-elev: #ffffff;
+      --bg-card: rgba(255, 255, 255, 0.94);
+      --bg-glass: rgba(255, 255, 255, 0.86);
+      --border: rgba(45, 57, 143, 0.14);
+      --border-strong: rgba(45, 57, 143, 0.35);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2d398f;
+      --accent-2: #7a39cb;
+      --green: #0f9f94;
+      --green-soft: rgba(68, 194, 183, 0.16);
+      --shadow: 0 20px 50px rgba(45, 57, 143, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      overflow-x: hidden;
+      max-width: 100%;
+    }
+
+    body {
+      min-height: 100vh;
+      max-width: 100%;
+      background: var(--bg);
+      line-height: 1.55;
+      overflow-x: hidden;
+      transition: background 0.25s ease, color 0.25s ease;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .container {
+      width: min(1160px, 92vw);
+      margin-inline: auto;
+    }
+
+    /* Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: var(--bg-glass);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .top-stripe {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      height: 4px;
+      width: 100%;
+    }
+
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      height: 64px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.12rem;
+      letter-spacing: -0.02em;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .brand span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand svg {
+      width: 32px;
+      height: 32px;
+      flex-shrink: 0;
+      filter: drop-shadow(0 4px 14px rgba(122, 57, 203, 0.35));
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      color: var(--muted);
+      font-size: 0.92rem;
+      font-weight: 500;
+    }
+
+    .nav-links a:hover {
+      color: var(--text);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.92rem;
+      text-align: center;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+      cursor: pointer;
+      transition: transform 0.15s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .nav-actions .btn {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-strong);
+    }
+
+    .btn-primary {
+      background: var(--indigo);
+      border-color: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      box-shadow: 0 10px 26px rgba(45, 57, 143, 0.42);
+    }
+
+    .btn-primary:hover {
+      background: var(--purple);
+      box-shadow: 0 14px 32px rgba(122, 57, 203, 0.35);
+    }
+
+    .btn-ghost {
+      background: transparent;
+    }
+
+    .btn-icon {
+      padding: 9px 10px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 58px 0 48px;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 42px;
+      align-items: center;
+    }
+
+    .release-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--green);
+      background: var(--green-soft);
+      border: 1px solid rgba(34, 197, 94, 0.28);
+      margin-bottom: 18px;
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65); }
+      70% { box-shadow: 0 0 0 9px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+
+    .hero h1 {
+      font-size: clamp(2.15rem, 4.3vw, 3.45rem);
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      font-weight: 850;
+      margin-bottom: 18px;
+    }
+
+    .gradient-text {
+      color: var(--teal);
+    }
+
+    .hero-sub {
+      font-size: 1.08rem;
+      color: var(--muted);
+      max-width: 560px;
+      margin-bottom: 26px;
+    }
+
+    /* Smart Auto-Download Box */
+    .auto-dl-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(14px);
+    }
+
+    .auto-dl-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .os-detected {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .os-badge {
+      width: 46px;
+      height: 46px;
+      border-radius: 13px;
+      display: grid;
+      place-items: center;
+      background: rgba(45, 57, 143, 0.28);
+      border: 1px solid rgba(68, 194, 183, 0.45);
+      color: var(--teal);
+      flex-shrink: 0;
+    }
+
+    .os-title {
+      font-weight: 750;
+      font-size: 1rem;
+    }
+
+    .os-file {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .auto-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .progress-wrap {
+      margin-top: 14px;
+    }
+
+    .progress-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-bottom: 7px;
+      gap: 8px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.18);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--teal);
+      transition: width 0.2s linear;
+    }
+
+    .alt-links {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    .alt-links a, .alt-links button {
+      background: none;
+      border: none;
+      padding: 0;
+      font: inherit;
+      color: var(--accent);
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .alt-links a:hover, .alt-links button:hover {
+      text-decoration: underline;
+    }
+
+    /* Interactive App Preview Mockup */
+    .mockup {
+      background: #0d1326;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      color: #f8fafc;
+    }
+
+    .mockup-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      background: rgba(15, 23, 42, 0.9);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 0.78rem;
+    }
+
+    .dots {
+      display: flex;
+      gap: 7px;
+    }
+
+    .dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+
+    .mockup-body {
+      display: grid;
+      grid-template-columns: 165px 1fr;
+      min-height: 295px;
+    }
+
+    .mock-side {
+      background: rgba(15, 23, 42, 0.72);
+      border-right: 1px solid rgba(148, 163, 184, 0.12);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .mock-card {
+      background: rgba(30, 41, 59, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.15);
+      border-radius: 12px;
+      padding: 10px;
+    }
+
+    .mock-id {
+      font-family: var(--mono);
+      font-size: 1rem;
+      font-weight: 800;
+      color: #38bdf8;
+      letter-spacing: 0.04em;
+    }
+
+    .mock-screen {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #0a1020;
+    }
+
+    .mock-telemetry {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+    }
+
+    .chip {
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+
+    .chip.green {
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .mock-canvas {
+      margin: 14px 0;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      background: rgba(2, 6, 23, 0.85);
+      padding: 14px;
+      position: relative;
+      height: 150px;
+      overflow: hidden;
+    }
+
+    .mock-window {
+      width: 78%;
+      height: 92px;
+      border-radius: 9px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(30, 41, 59, 0.72);
+      padding: 10px;
+    }
+
+    .mock-line {
+      height: 7px;
+      border-radius: 4px;
+      background: rgba(148, 163, 184, 0.25);
+      margin-bottom: 7px;
+    }
+
+    .mock-cursor {
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      right: 46px;
+      bottom: 34px;
+      animation: floatCursor 3.4s ease-in-out infinite;
+    }
+
+    @keyframes floatCursor {
+      0%, 100% { transform: translate(0, 0); }
+      50% { transform: translate(-28px, -18px); }
+    }
+
+    /* Sections */
+    section {
+      padding: 54px 0;
+    }
+
+    .section-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 38px;
+    }
+
+    .section-head h2 {
+      font-size: clamp(1.65rem, 3vw, 2.25rem);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      margin-bottom: 10px;
+    }
+
+    .section-head p {
+      color: var(--muted);
+    }
+
+    /* Download Cards */
+    .dl-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+    }
+
+    .card.highlighted {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.22), var(--shadow);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .card-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+    }
+
+    .tag-rec {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green);
+      display: none;
+    }
+
+    .card.highlighted .tag-rec {
+      display: inline-block;
+    }
+
+    .card h3 {
+      font-size: 1.15rem;
+      font-weight: 750;
+      margin-bottom: 6px;
+    }
+
+    .card p {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-bottom: 16px;
+    }
+
+    .dl-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Features Grid */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .feat-title {
+      font-size: 1.03rem;
+      font-weight: 750;
+      margin: 12px 0 6px;
+    }
+
+    /* Security Architecture Banner */
+    .sec-banner {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-top: 3px solid var(--indigo);
+      border-radius: 22px;
+      padding: 32px;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 28px;
+      align-items: center;
+    }
+
+    .sec-list {
+      list-style: none;
+      display: grid;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .sec-list li {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.94rem;
+    }
+
+    .sec-list li svg {
+      color: var(--green);
+      flex-shrink: 0;
+    }
+
+    .flow-diagram {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+    }
+
+    .flow-node {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 99;
+      padding: 12px 18px;
+      border-radius: 12px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow);
+      font-size: 0.9rem;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .hero-grid > *,
+    .dl-grid > *,
+    .features-grid > *,
+    .sec-banner > *,
+    .mockup-body > * {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    @media (max-width: 960px) {
+      .hero-grid,
+      .dl-grid,
+      .features-grid,
+      .sec-banner {
+        grid-template-columns: 1fr;
+      }
+
+      .nav-links {
+        display: none;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .container {
+        width: 100%;
+        padding-inline: 14px;
+      }
+
+      .nav-inner {
+        height: 58px;
+        gap: 8px;
+      }
+
+      .brand {
+        font-size: 0.98rem;
+        gap: 8px;
+      }
+
+      .brand svg {
+        width: 26px;
+        height: 26px;
+      }
+
+      .nav-actions {
+        gap: 6px;
+      }
+
+      .nav-actions .btn {
+        padding: 7px 12px;
+        font-size: 0.82rem;
+        border-radius: 10px;
+      }
+
+      .nav-actions .btn-icon {
+        padding: 7px;
+      }
+
+      .hero {
+        padding: 28px 0 26px;
+      }
+
+      section {
+        padding: 36px 0;
+      }
+
+      .mockup-body {
+        grid-template-columns: 1fr;
+        min-height: auto;
+      }
+
+      .mock-side {
+        flex-direction: row;
+        flex-wrap: wrap;
+        border-right: none;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      }
+
+      .mock-side .mock-card {
+        flex: 1 1 120px;
+      }
+
+      .sec-banner {
+        padding: 20px;
+      }
+
+      .auto-actions,
+      .auto-actions .btn-primary {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="top-stripe" aria-hidden="true">
+      <span style="background:var(--purple)"></span>
+      <span style="background:var(--orange)"></span>
+      <span style="background:var(--yellow)"></span>
+      <span style="background:var(--teal)"></span>
+    </div>
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -56 4085.69 4085.69" fill-rule="evenodd" clip-rule="evenodd">
+          <ellipse cx="2022.04" cy="1961.93" rx="1540" ry="1480" fill="#FFFFFF"/>
+          <path fill="#2D398F" d="M2022.04 440.19c872.97,0 1580.64,681.3 1580.64,1521.74 0,840.43 -707.68,1521.74 -1580.64,1521.74 -872.97,0 -1580.64,-681.31 -1580.64,-1521.74 0,-840.43 707.68,-1521.74 1580.64,-1521.74zm-892.3 1156.1c-90.35,17.59 -110.45,73.07 -110.33,172.05l-0.33 558.57c-0.28,86.7 37.62,150.58 120.01,158.53 61.32,5.9 716.74,1.06 836.98,0.99 69.54,-0.04 222.84,7.96 282.76,-2.8 90.37,-16.24 106.63,-94.54 106.01,-173.95l-0.15 -558.44c-1.81,-206.41 -167.1,-158.28 -400.02,-158.02 -93.05,0.11 -186.16,0.31 -279.2,0.11 -81.67,-0.19 -511.88,-5.57 -555.73,2.97zm627.42 -43.68c104.46,-2.39 211.06,-0.32 315.78,-0.5 99.7,-0.16 212.68,-16.21 283.37,35.51 72.39,52.96 63,138.86 63.2,249.1 0.18,97.79 -7.26,224.27 1.2,318.41 125.93,3.96 255.27,0.55 381.58,0.74 99.7,0.15 233.66,19.86 233.01,-153.73 -0.48,-127.29 -0.37,-254.65 -0.36,-381.94 0.01,-111.5 24.88,-283.3 -53.54,-332.95 -71.93,-45.54 -252.1,-24.05 -349.88,-22.26 -63.78,1.18 -710.79,8.61 -756.88,15.19 -139.34,19.89 -120.05,165.44 -117.48,272.42zm940.03 678.84c-150.37,34.64 -12.22,213.28 -129.1,305.35 -35.29,27.8 -74.65,24.89 -124.77,24.73 -76.84,-0.24 -212.73,-19.43 -253.58,36.12 -25.01,34 -45.24,144.28 122.52,142.91 171.27,-1.4 343.5,26.98 456.39,-128.45 48.34,-66.56 60.38,-128.72 60.75,-228.37 0.17,-46.78 -0.79,-85.97 -23.96,-117.1 -17.34,-23.29 -62.23,-45.79 -108.24,-35.19zm-1031.8 -1239.78c-351.44,14.39 -361.18,436.59 -252.05,490.55 39.1,19.34 86.52,8.03 113.48,-14.87 86.35,-73.3 -32.08,-268.64 130.36,-291.19 69.43,-9.65 220.92,8.33 272.63,-12.23 73.78,-29.33 75.44,-136.82 2.98,-167.64 -33.96,-14.45 -217.08,-6.68 -267.4,-4.63zm-196.45 1730.04l433.05 -0.02c128.25,0.26 -1.31,-116.14 -13.06,-131.08 -73.52,-93.52 -57.12,-68.22 -243.35,-67.69 -94.77,0.26 -116.04,-14.11 -156.21,29.43 -25.7,27.87 -116.36,96.98 -118.18,134.06 -2.34,47.69 58.15,35.3 97.75,35.3z"/>
+          <path fill="#F15E3D" d="M2211 4.03c-158.49,38.22 -132.23,191.03 -132.1,359.93 0.32,424.82 267.43,56.5 891.01,595.38 213.74,184.7 375.35,469.91 438.64,794.01 16.23,83.12 33.5,125.34 86.99,164.09 61.78,44.75 121.63,36.17 208.18,35.97 143.12,-0.33 327.19,36.59 371.96,-122.9 34.79,-123.97 -95.76,-482.11 -141.77,-588.68 -229.09,-530.72 -741.86,-1006.17 -1305.09,-1167.95 -84.26,-24.21 -330.79,-90.82 -417.82,-69.84z"/>
+          <path fill="#44C2B7" d="M161.45 2022.38c-171.1,23.21 -178.92,150.22 -146.2,315.05 52.47,264.27 149.09,485.13 288.12,701.43 32.3,50.25 65.76,95.9 101.68,142.25 183.49,236.76 405.03,418.73 671.66,568.3 101.77,57.09 228.89,107.66 349.2,145.47 84.63,26.59 325.99,89.25 418.41,77.07 190.51,-25.1 160.58,-236.52 160.93,-337.41 0.3,-91.27 1.92,-144.81 -42.77,-203.97 -38.12,-50.45 -100.28,-57.81 -178.18,-71.8 -471.33,-84.66 -902.33,-467 -1071.06,-907.59 -108.69,-283.8 -24.33,-433.03 -306.48,-431.95 -70.46,0.27 -182.1,-5.43 -245.32,3.15z"/>
+          <path fill="#F7C430" d="M2079.96 3647.72c0.36,120.68 -14.09,215.62 68.1,283 64.49,52.87 132.32,48.8 226.84,30.59 452.99,-87.23 797.02,-249.72 1114.54,-567.41 285.14,-285.29 518.77,-659.4 586.61,-1094.87 13.82,-88.75 20.2,-164.65 -33.96,-222.59 -60.51,-64.74 -129.07,-56.66 -239.47,-56.63 -184.83,0.05 -319.6,-25.77 -359.33,167.62 -66.19,322.13 -190.13,568.42 -420.54,785.92 -191.26,180.54 -369.3,283.42 -635.8,366.13 -118.29,36.71 -220.63,10.26 -283.82,125.3 -30.39,55.33 -23.39,110.4 -23.18,182.94z"/>
+          <path fill="#7A39CB" d="M1767.12 5.63c-273.04,37.27 -532.6,132.97 -735,251.55 -174.24,102.09 -279.39,191.62 -413.8,324.94 -105.19,104.34 -138.29,136.52 -232.58,262.13 -196.84,262.21 -312.4,535.31 -374.61,865.23 -37.25,197.53 71.53,244.23 237.39,244.03 171.31,-0.2 320.44,30.42 395.5,-93.22 32.07,-52.83 31.95,-128.57 49.98,-193.94 19.29,-69.95 38.04,-126.11 61.59,-189.05 117.21,-313.16 416.83,-629.26 723.1,-759.82 187.18,-79.8 197.23,-70.52 384.82,-109.84 163.53,-34.28 141.79,-190.35 142.11,-355.79 0.3,-161.38 -19.98,-276.06 -238.5,-246.23z"/>
+        </svg>
+        <span>RemoteConnect</span>
+      </a>
+
+      <nav class="nav-links">
+        <a href="#descargas">Descargas</a>
+        <a href="#caracteristicas">Características</a>
+        <a href="#seguridad">Seguridad E2E</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="themeToggle" class="btn btn-icon" type="button" title="Cambiar tema" aria-label="Cambiar tema">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <a href="#descargas" class="btn btn-primary" id="navDownloadBtn">Descargar</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="release-pill">
+            <span class="pulse-dot"></span>
+            <span id="releaseBadgeText">Última versión disponible • P2P Directo</span>
+          </div>
+          <h1>Control remoto <span class="gradient-text">ultrarrápido</span>, directo y privado.</h1>
+          <p class="hero-sub">
+            Conéctate entre Windows y Android a <strong>60 FPS reales en H.264</strong> con túnel WebRTC P2P directo, voz bidireccional sin eco, transferencia de archivos y cifrado de extremo a extremo AES-256-GCM.
+          </p>
+
+          <!-- Smart OS Detection & Auto-Download Card -->
+          <div class="auto-dl-box" id="autoDlBox">
+            <div class="auto-dl-top">
+              <div class="os-detected">
+                <div class="os-badge" id="osIconWrap">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5L10.5 4.4V11.5H3V5.5ZM11.5 4.25L21 2.85V11.5H11.5V4.25ZM3 12.5H10.5V19.6L3 18.5V12.5ZM11.5 12.5H21V21.15L11.5 19.75V12.5Z"/></svg>
+                </div>
+                <div>
+                  <div class="os-title" id="osNameLabel">Detectando sistema operativo...</div>
+                  <div class="os-file" id="osFileLabel">Preparando paquete recomendado</div>
+                </div>
+              </div>
+
+              <div class="auto-actions">
+                <button type="button" class="btn btn-primary" id="primaryDownloadBtn">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="primaryBtnLabel">Descargar ahora</span>
+                </button>
+                <button type="button" class="btn btn-ghost" id="cancelAutoBtn" style="display:none;">Cancelar</button>
+              </div>
+            </div>
+
+            <div class="progress-wrap" id="autoProgressWrap">
+              <div class="progress-status">
+                <span id="autoStatusText">Analizando tu dispositivo...</span>
+                <span id="autoTimerText"></span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="autoProgressBar"></div>
+              </div>
+            </div>
+
+            <div class="alt-links">
+              <a href="#descargas">Ver todas las plataformas</a>
+              <a href="https://github.com/mrryzensor/RemoteConnnect/releases/latest" target="_blank" rel="noopener">Notas de la versión (GitHub)</a>
+              <button type="button" id="retryDlBtn" style="display:none;">¿No inició? Reintentar descarga</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Visual App Preview -->
+        <div class="mockup" aria-hidden="true">
+          <div class="mockup-bar">
+            <div class="dots">
+              <span style="background:#ef4444"></span>
+              <span style="background:#f59e0b"></span>
+              <span style="background:#22c55e"></span>
+            </div>
+            <span style="color:#94a3b8;font-family:var(--mono)">RemoteConnect • Modo Nativo GPU</span>
+            <span style="color:#4ade80;font-weight:700">● En línea</span>
+          </div>
+          <div class="mockup-body">
+            <div class="mock-side">
+              <div class="mock-card">
+                <div style="font-size:0.68rem;color:#94a3b8;margin-bottom:4px">TU ID DE ACCESO</div>
+                <div class="mock-id">482 910 374</div>
+              </div>
+              <div class="mock-card">
+                <div style="font-size:0.68rem;color:#94a3b8;margin-bottom:4px">PIN TEMPORAL</div>
+                <div style="font-family:var(--mono);font-weight:700;letter-spacing:0.12em">839 204</div>
+              </div>
+              <div style="margin-top:auto;font-size:0.7rem;color:#4ade80">🔒 AES-256-GCM Activo</div>
+            </div>
+            <div class="mock-screen">
+              <div class="mock-telemetry">
+                <span class="chip green">⚡ P2P Directo</span>
+                <span class="chip">60 FPS</span>
+                <span class="chip">16 Mbps</span>
+                <span class="chip">2 ms</span>
+              </div>
+              <div class="mock-canvas">
+                <div class="mock-window">
+                  <div class="mock-line" style="width:45%;background:#38bdf8"></div>
+                  <div class="mock-line" style="width:88%"></div>
+                  <div class="mock-line" style="width:72%"></div>
+                  <div class="mock-line" style="width:60%"></div>
+                </div>
+                <svg class="mock-cursor" viewBox="0 0 24 24" fill="#ffffff" stroke="#0f172a" stroke-width="1.5">
+                  <path d="M4 3l7 18 2.6-6.8L20 11 4 3z"/>
+                </svg>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:#94a3b8">
+                <span>Cero relay en servidor</span>
+                <span id="mockVersionTag">v0.1.66</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads Section -->
+    <section id="descargas">
+      <div class="container">
+        <div class="section-head">
+          <h2>Descarga para tu dispositivo</h2>
+          <p>Detección automática del sistema operativo con enlaces directos siempre a la última compilación verificada.</p>
+        </div>
+
+        <div class="dl-grid">
+          <!-- Windows -->
+          <article class="card" id="card-windows">
+            <div class="card-head">
+              <div class="card-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5L10.5 4.4V11.5H3V5.5ZM11.5 4.25L21 2.85V11.5H11.5V4.25ZM3 12.5H10.5V19.6L3 18.5V12.5ZM11.5 12.5H21V21.15L11.5 19.75V12.5Z"/></svg>
+              </div>
+              <span class="tag-rec">Detectado para ti</span>
+            </div>
+            <h3>Windows 10 / 11 (x64)</h3>
+            <p>Incluye Modo Nativo GPU (sin WebView2), WebView2, servicio <code>LocalSystem</code> para pantallas UAC y actualizaciones en 1 clic.</p>
+            <div class="dl-stack">
+              <a class="btn btn-primary" id="winPortableLink" href="https://github.com/mrryzensor/RemoteConnnect/releases/latest/download/RemoteConnect-Portable-x64.exe" download>
+                Descargar Portable (.exe)
+              </a>
+              <a class="btn" id="winSetupLink" href="https://github.com/mrryzensor/RemoteConnnect/releases/latest" target="_blank" rel="noopener">
+                Instalador Setup (.exe / .msi)
+              </a>
+            </div>
+          </article>
+
+          <!-- Android -->
+          <article class="card" id="card-android">
+            <div class="card-head">
+              <div class="card-icon" style="color:var(--green);background:var(--green-soft)">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M17.6 9.48l1.84-3.18a.5.5 0 0 0-.86-.5l-1.88 3.24a11.46 11.46 0 0 0-9.4 0L5.42 5.8a.5.5 0 0 0-.86.5L6.4 9.48A9.85 9.85 0 0 0 2 17.5h20a9.85 9.85 0 0 0-4.4-8.02ZM8.5 14.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm7 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>
+              </div>
+              <span class="tag-rec">Detectado para ti</span>
+            </div>
+            <h3>Android (ARM64 APK)</h3>
+            <p>Visor táctil con zoom fluido, puntero, teclado con pegado de imágenes, voz, grabación directa a la galería y modo Host.</p>
+            <div class="dl-stack">
+              <a class="btn btn-primary" id="androidApkLink" href="https://github.com/mrryzensor/RemoteConnnect/releases/latest/download/RemoteConnect-Android-arm64.apk" download>
+                Descargar APK (arm64-v8a)
+              </a>
+              <a class="btn" href="https://github.com/mrryzensor/RemoteConnnect/releases/latest" target="_blank" rel="noopener">
+                Ver hash y notas de versión
+              </a>
+            </div>
+          </article>
+
+          <!-- Web / Other -->
+          <article class="card" id="card-other">
+            <div class="card-head">
+              <div class="card-icon" style="color:var(--purple);background:rgba(122,57,203,0.14)">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              </div>
+              <span class="tag-rec">Alternativa Web</span>
+            </div>
+            <h3>Otros sistemas / Código fuente</h3>
+            <p>¿Usas macOS, Linux o prefieres compilar tu propio nodo de señalización en Rust? Accede al repositorio oficial y releases.</p>
+            <div class="dl-stack">
+              <a class="btn" href="https://github.com/mrryzensor/RemoteConnnect/releases/latest" target="_blank" rel="noopener">
+                Explorar GitHub Releases
+              </a>
+              <a class="btn" href="https://github.com/mrryzensor/RemoteConnnect" target="_blank" rel="noopener">
+                Repositorio fuente en GitHub
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="caracteristicas">
+      <div class="container">
+        <div class="section-head">
+          <h2>Diseñado para latencia mínima y control total</h2>
+          <p>Motor escrito en Rust de alto rendimiento, tanto para el visor nativo acelerado por GPU como para el agente del equipo remoto.</p>
+        </div>
+
+        <div class="features-grid">
+          <div class="card">
+            <div class="card-icon">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            </div>
+            <div class="feat-title">Video H.264 hasta 60 FPS</div>
+            <p>Captura DXGI Desktop Duplication + codificación OpenH264 multihilo hasta 16 Mbps en red local para textos nítidos sin pixelado.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" style="color:var(--teal);background:rgba(68,194,183,0.14)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </div>
+            <div class="feat-title">Modo Nativo GPU + WebView2</div>
+            <p>Funciona incluso en equipos sin Microsoft Edge WebView2 gracias a la interfaz GPU nativa con pantalla completa y widget flotante.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" style="color:var(--green);background:var(--green-soft)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            </div>
+            <div class="feat-title">Voz P2P y Audio del Sistema</div>
+            <p>Llamadas de voz en vivo con rechazo de loopback y compuerta adaptativa anti-eco, más streaming de audio del equipo remoto.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" style="color:var(--orange);background:rgba(241,94,61,0.14)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+            </div>
+            <div class="feat-title">Portapapeles e Imágenes</div>
+            <p>Sincroniza texto y archivos al instante con <code>Ctrl+V</code>, incluyendo pegado directo de imágenes desde Gboard en Android.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" style="color:var(--yellow);background:rgba(247,196,48,0.14)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            </div>
+            <div class="feat-title">Transferencia P2P de Archivos</div>
+            <p>Explora carpetas remotas, sube y descarga archivos directo entre dispositivos sin límites de tamaño ni almacenamiento en la nube.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-icon" style="color:var(--purple);background:rgba(122,57,203,0.14)">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <div class="feat-title">Acceso Desatendido y UAC</div>
+            <p>Servicio Windows <code>LocalSystem</code> integrado para controlar pantalla de inicio de sesión, UAC y escritorios bloqueados.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security -->
+    <section id="seguridad">
+      <div class="container">
+        <div class="sec-banner">
+          <div>
+            <h2>Cero relay de video. Privacidad verificable.</h2>
+            <p style="color:var(--muted);margin-top:8px;">
+              El servidor de señalización solo coordina el apretón de manos inicial. Toda la transmisión de pantalla, teclado, voz y archivos viaja directamente punto a punto.
+            </p>
+            <ul class="sec-list">
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                <span>Intercambio de llaves efímero <strong>X25519</strong> + cifrado autenticado <strong>AES-256-GCM</strong></span>
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                <span>Túnel directo <strong>WebRTC DataChannel (DTLS/UDP)</strong> en LAN o Internet</span>
+              </li>
+              <li>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                <span>Rotación automática del PIN temporal de 6 dígitos en cada nueva sesión</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="flow-diagram">
+            <div class="flow-node">
+              <span>1. Señalización inicial</span>
+              <span style="color:var(--accent)">WSS • Solo ID/SDP</span>
+            </div>
+            <div class="flow-node">
+              <span>2. Negociación X25519</span>
+              <span style="color:var(--yellow)">Clave única de sesión</span>
+            </div>
+            <div class="flow-node" style="border-color:rgba(34,197,94,0.45)">
+              <span>3. Video, Audio, Control</span>
+              <span style="color:var(--green)">100% P2P Directo</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>RemoteConnect — Escritorio Remoto P2P Cifrado E2E</span>
+      <div style="display:flex;gap:18px;flex-wrap:wrap">
+        <a href="https://github.com/mrryzensor/RemoteConnnect" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/mrryzensor/RemoteConnnect/releases/latest" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const REPO = "mrryzensor/RemoteConnnect";
+      const API_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
+      const BASE_DL = "https://github.com/" + REPO + "/releases/latest/download/";
+
+      const ASSETS = {
+        windowsPortable: {
+          file: "RemoteConnect-Portable-x64.exe",
+          url: BASE_DL + "RemoteConnect-Portable-x64.exe",
+        },
+        windowsSetup: {
+          file: "RemoteConnect-Setup-x64.exe",
+          url: "https://github.com/" + REPO + "/releases/latest",
+        },
+        android: {
+          file: "RemoteConnect-Android-arm64.apk",
+          url: BASE_DL + "RemoteConnect-Android-arm64.apk",
+        },
+      };
+
+      const state = {
+        os: "unknown", // "windows" | "android" | "other"
+        arch: "",
+        autoTimer: null,
+        countdownMs: 2600,
+        cancelled: new URLSearchParams(window.location.search).get("noauto") === "1",
+        downloadStarted: false,
+      };
+
+      // Theme persistence
+      const htmlEl = document.documentElement;
+      const savedTheme = localStorage.getItem("rc_landing_theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        htmlEl.setAttribute("data-theme", savedTheme);
+      }
+      document.getElementById("themeToggle").addEventListener("click", () => {
+        const next = htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        htmlEl.setAttribute("data-theme", next);
+        localStorage.setItem("rc_landing_theme", next);
+      });
+
+      function showToast(msg) {
+        const t = document.getElementById("toast");
+        t.textContent = msg;
+        t.classList.add("show");
+        setTimeout(() => t.classList.remove("show"), 3800);
+      }
+
+      async function detectOS() {
+        let platform = (navigator.platform || "").toLowerCase();
+        const ua = (navigator.userAgent || "").toLowerCase();
+        let arch = /arm64|aarch64/.test(ua) ? "ARM64" : /wow64|win64|x86_64|x64|amd64/.test(ua) ? "x64" : "";
+
+        if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+          try {
+            const hi = await navigator.userAgentData.getHighEntropyValues(["platform", "architecture", "bitness"]);
+            if (hi.platform) platform = hi.platform.toLowerCase();
+            if (hi.architecture) {
+              arch = hi.architecture === "arm" ? "ARM64" : hi.bitness === "64" ? "x64" : hi.architecture;
+            }
+          } catch (_) {
+            // fallback to UA
+          }
+        }
+
+        if (/android/.test(ua) || platform.includes("android")) {
+          state.os = "android";
+          state.arch = arch || "ARM64";
+        } else if (/win/.test(platform) || /windows/.test(ua)) {
+          state.os = "windows";
+          state.arch = arch || "x64";
+        } else {
+          state.os = "other";
+          state.arch = platform || "desconocido";
+        }
+      }
+
+      function getTargetAsset() {
+        if (state.os === "windows") return ASSETS.windowsPortable;
+        if (state.os === "android") return ASSETS.android;
+        return null;
+      }
+
+      function triggerDownload(url, filename) {
+        const a = document.createElement("a");
+        a.href = url;
+        if (filename) a.setAttribute("download", filename);
+        a.rel = "noopener";
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        state.downloadStarted = true;
+        document.getElementById("retryDlBtn").style.display = "inline";
+        showToast("Descargando " + (filename || "archivo") + "...");
+      }
+
+      function cancelAutoDownload(reasonText) {
+        if (state.autoTimer) {
+          clearInterval(state.autoTimer);
+          state.autoTimer = null;
+        }
+        state.cancelled = true;
+        document.getElementById("cancelAutoBtn").style.display = "none";
+        document.getElementById("autoStatusText").textContent = reasonText || "Descarga automática pausada.";
+        document.getElementById("autoTimerText").textContent = "";
+      }
+
+      function renderOSDetection() {
+        const iconWrap = document.getElementById("osIconWrap");
+        const osNameEl = document.getElementById("osNameLabel");
+        const osFileEl = document.getElementById("osFileLabel");
+        const primaryBtn = document.getElementById("primaryDownloadBtn");
+        const primaryLbl = document.getElementById("primaryBtnLabel");
+        const navBtn = document.getElementById("navDownloadBtn");
+        const statusEl = document.getElementById("autoStatusText");
+        const timerEl = document.getElementById("autoTimerText");
+        const barEl = document.getElementById("autoProgressBar");
+        const cancelBtn = document.getElementById("cancelAutoBtn");
+        const retryBtn = document.getElementById("retryDlBtn");
+
+        document.querySelectorAll(".dl-grid .card").forEach((c) => c.classList.remove("highlighted"));
+
+        if (state.os === "windows") {
+          document.getElementById("card-windows").classList.add("highlighted");
+          osNameEl.textContent = "Windows detectado (" + state.arch + ")";
+          osFileEl.textContent = ASSETS.windowsPortable.file + " • Portable 1-clic";
+          primaryLbl.textContent = "Descargar para Windows";
+          navBtn.textContent = "Descargar";
+          navBtn.href = ASSETS.windowsPortable.url;
+          iconWrap.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5L10.5 4.4V11.5H3V5.5ZM11.5 4.25L21 2.85V11.5H11.5V4.25ZM3 12.5H10.5V19.6L3 18.5V12.5ZM11.5 12.5H21V21.15L11.5 19.75V12.5Z"/></svg>';
+        } else if (state.os === "android") {
+          document.getElementById("card-android").classList.add("highlighted");
+          osNameEl.textContent = "Android detectado (" + state.arch + ")";
+          osFileEl.textContent = ASSETS.android.file + " • APK firmado";
+          primaryLbl.textContent = "Descargar APK Android";
+          navBtn.textContent = "Descargar";
+          navBtn.href = ASSETS.android.url;
+          iconWrap.style.color = "var(--green)";
+          iconWrap.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M17.6 9.48l1.84-3.18a.5.5 0 0 0-.86-.5l-1.88 3.24a11.46 11.46 0 0 0-9.4 0L5.42 5.8a.5.5 0 0 0-.86.5L6.4 9.48A9.85 9.85 0 0 0 2 17.5h20a9.85 9.85 0 0 0-4.4-8.02ZM8.5 14.5a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm7 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>';
+        } else {
+          document.getElementById("card-other").classList.add("highlighted");
+          osNameEl.textContent = "Sistema detectado: " + (navigator.platform || "Escritorio/Móvil");
+          osFileEl.textContent = "Binarios oficiales disponibles para Windows x64 y Android ARM64";
+          primaryLbl.textContent = "Ver descargas disponibles";
+          statusEl.textContent = "No hay binario nativo directo para este SO; elige Windows o Android abajo.";
+          barEl.style.width = "100%";
+          iconWrap.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+        }
+
+        const target = getTargetAsset();
+        primaryBtn.addEventListener("click", () => {
+          if (target) {
+            cancelAutoDownload("Descarga iniciada: " + target.file);
+            barEl.style.width = "100%";
+            triggerDownload(target.url, target.file);
+          } else {
+            document.getElementById("descargas").scrollIntoView({ behavior: "smooth" });
+          }
+        });
+
+        retryBtn.addEventListener("click", () => {
+          if (target) triggerDownload(target.url, target.file);
+        });
+
+        cancelBtn.addEventListener("click", () => {
+          cancelAutoDownload("Descarga automática cancelada. Puedes iniciarla cuando quieras.");
+        });
+
+        // Start automatic countdown & download for supported OS
+        if (target && !state.cancelled) {
+          cancelBtn.style.display = "inline-flex";
+          const start = performance.now();
+          const total = state.countdownMs;
+          statusEl.textContent = "Iniciando descarga automática para tu sistema...";
+
+          state.autoTimer = setInterval(() => {
+            const elapsed = performance.now() - start;
+            const pct = Math.min(100, (elapsed / total) * 100);
+            const remSec = Math.max(0, Math.ceil((total - elapsed) / 1000));
+            barEl.style.width = pct.toFixed(1) + "%";
+            timerEl.textContent = remSec > 0 ? remSec + "s" : "0s";
+
+            if (elapsed >= total) {
+              clearInterval(state.autoTimer);
+              state.autoTimer = null;
+              cancelBtn.style.display = "none";
+              statusEl.textContent = "Descarga iniciada: " + target.file;
+              timerEl.textContent = "✓";
+              triggerDownload(target.url, target.file);
+            }
+          }, 80);
+        } else if (target && state.cancelled) {
+          statusEl.textContent = "Listo para descargar cuando lo indiques.";
+          barEl.style.width = "100%";
+        }
+      }
+
+      async function syncLatestReleaseFromGitHub() {
+        try {
+          const res = await fetch(API_LATEST, { headers: { Accept: "application/vnd.github+json" } });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (!data || !data.tag_name) return;
+
+          const tag = data.tag_name;
+          document.getElementById("releaseBadgeText").textContent = "Última versión " + tag + " • P2P Directo";
+          document.getElementById("mockVersionTag").textContent = tag;
+
+          if (Array.isArray(data.assets)) {
+            const winPortable = data.assets.find((a) => a.name === "RemoteConnect-Portable-x64.exe");
+            const winSetup = data.assets.find((a) => a.name.endsWith("-setup.exe") || a.name.endsWith(".msi"));
+            const androidApk = data.assets.find((a) => a.name === "RemoteConnect-Android-arm64.apk");
+
+            if (winPortable) {
+              ASSETS.windowsPortable.url = winPortable.browser_download_url;
+              document.getElementById("winPortableLink").href = winPortable.browser_download_url;
+            }
+            if (winSetup) {
+              ASSETS.windowsSetup.url = winSetup.browser_download_url;
+              const setupEl = document.getElementById("winSetupLink");
+              setupEl.href = winSetup.browser_download_url;
+              setupEl.textContent = "Instalador (" + winSetup.name + ")";
+              setupEl.setAttribute("download", winSetup.name);
+              setupEl.removeAttribute("target");
+            }
+            if (androidApk) {
+              ASSETS.android.url = androidApk.browser_download_url;
+              document.getElementById("androidApkLink").href = androidApk.browser_download_url;
+            }
+            const cur = getTargetAsset();
+            if (cur && state.os === "windows") {
+              document.getElementById("osFileLabel").textContent = cur.file + " (" + tag + ")";
+            } else if (cur && state.os === "android") {
+              document.getElementById("osFileLabel").textContent = cur.file + " (" + tag + ")";
+            }
+          }
+        } catch (_) {
+          // Graceful fallback: permanent GitHub /releases/latest/download/ links remain active
+        }
+      }
+
+      (async function init() {
+        await detectOS();
+        // Fetch release URLs cleanly before countdown finishes
+        void syncLatestReleaseFromGitHub();
+        renderOSDetection();
+      })();
+    })();
+  </script>
+</body>
+</html>
