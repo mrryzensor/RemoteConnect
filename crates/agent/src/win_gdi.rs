@@ -14,8 +14,8 @@ use anyhow::{anyhow, Result};
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetObjectW,
-    ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::System::Power::{
     SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
@@ -323,7 +323,7 @@ impl WinGdiCapturer {
                 Some(self.screen_dc),
                 self.bounds.x,
                 self.bounds.y,
-                SRCCOPY | CAPTUREBLT,
+                SRCCOPY,
             )
             .is_err()
             {
@@ -343,7 +343,7 @@ impl WinGdiCapturer {
                     Some(self.screen_dc),
                     self.bounds.x,
                     self.bounds.y,
-                    SRCCOPY | CAPTUREBLT,
+                    SRCCOPY,
                 )
                 .map_err(|e| anyhow!("BitBlt failed: {:?}", e))?;
             }

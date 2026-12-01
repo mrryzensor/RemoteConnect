@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "windows")]
 pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -17,7 +18,10 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
     use remoteconnect_protocol::{generate_pin, normalize_device_id, MouseBtn, SessionPermissions};
     use tokio::sync::mpsc;
 
-    use crate::{autostart, default_recordings_dir, shortcut, AppConfig, SavedDevice, UserPreferences};
+    use crate::{
+        autostart, check_latest_release_sync, default_recordings_dir, install_windows_update_sync,
+        shortcut, AppConfig, LatestReleaseInfo, SavedDevice, UserPreferences,
+    };
 
     #[derive(Clone)]
     struct ActiveSession {
@@ -59,12 +63,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         s.strip_suffix("/ws").unwrap_or(&s).to_string()
     }
 
-    fn open_url_or_path(target: &str) {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .spawn();
-    }
-
     #[derive(PartialEq, Eq, Clone, Copy)]
     enum SettingsTab {
         General,
@@ -88,6 +86,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         remember_retry_pin: bool,
         last_mouse_sent: Instant,
         mouse_down: [bool; 3],
+        is_fullscreen: bool,
     }
 
     fn egui_key_to_code(key: egui::Key) -> Option<(&'static str, &'static str)> {
@@ -167,6 +166,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         show_chat: bool,
         chat_input: String,
         active_viewer: Option<ActiveNativeViewer>,
+
+        // Updater & Compact Floating Widget Mode
+        update_info: Arc<Mutex<Option<LatestReleaseInfo>>>,
+        checking_update: Arc<AtomicBool>,
+        updating_app: Arc<AtomicBool>,
+        update_exit_requested: Arc<AtomicBool>,
+        widget_mode: bool,
+        widget_auto_shown_for: Option<String>,
     }
 
     impl NativeRemoteApp {
@@ -213,9 +220,117 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 show_chat: false,
                 chat_input: String::new(),
                 active_viewer: None,
+                update_info: Arc::new(Mutex::new(None)),
+                checking_update: Arc::new(AtomicBool::new(false)),
+                updating_app: Arc::new(AtomicBool::new(false)),
+                update_exit_requested: Arc::new(AtomicBool::new(false)),
+                widget_mode: false,
+                widget_auto_shown_for: None,
             };
             app.restart_agent();
+            app.check_updates(false);
             app
+        }
+
+        fn check_updates(&self, manual: bool) {
+            if self
+                .checking_update
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            let info_slot = self.update_info.clone();
+            let checking = self.checking_update.clone();
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                let res = check_latest_release_sync();
+                match res {
+                    Ok(info) => {
+                        let has = info.has_update;
+                        let tag = info.latest_tag.clone();
+                        if let Ok(mut guard) = info_slot.lock() {
+                            *guard = Some(info);
+                        }
+                        if manual {
+                            if let Ok(mut st) = shared.lock() {
+                                st.toast = Some((
+                                    if has {
+                                        format!("Nueva versión disponible: {}", tag)
+                                    } else {
+                                        format!("Ya tienes la última versión (v{})", env!("CARGO_PKG_VERSION"))
+                                    },
+                                    Instant::now() + Duration::from_secs(4),
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            if let Ok(mut st) = shared.lock() {
+                                st.toast = Some((
+                                    format!("Error buscando actualizaciones: {}", e),
+                                    Instant::now() + Duration::from_secs(4),
+                                ));
+                            }
+                        }
+                    }
+                }
+                checking.store(false, Ordering::SeqCst);
+            });
+        }
+
+        fn trigger_update(&mut self, url: String) {
+            if self
+                .updating_app
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
+            }
+            self.notify("Descargando actualización...");
+            if let Some(v) = self.active_viewer.take() {
+                v.handle.disconnect();
+            }
+            if let Some(a) = self.agent.take() {
+                a.stop();
+            }
+            let updating = self.updating_app.clone();
+            let exit_flag = self.update_exit_requested.clone();
+            let shared = self.shared.clone();
+            std::thread::spawn(move || match install_windows_update_sync(url) {
+                Ok(()) => {
+                    exit_flag.store(true, Ordering::SeqCst);
+                }
+                Err(e) => {
+                    updating.store(false, Ordering::SeqCst);
+                    if let Ok(mut st) = shared.lock() {
+                        st.toast = Some((
+                            format!("Error al actualizar: {}", e),
+                            Instant::now() + Duration::from_secs(5),
+                        ));
+                    }
+                }
+            });
+        }
+
+        fn enter_widget_mode(&mut self, ctx: &egui::Context) {
+            self.widget_mode = true;
+            let h = if self.show_chat { 270.0 } else { 56.0 };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop,
+            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(410.0, h)));
+        }
+
+        fn exit_widget_mode(&mut self, ctx: &egui::Context) {
+            self.widget_mode = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::Normal,
+            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1120.0, 740.0)));
         }
 
         fn notify(&self, msg: impl Into<String>) {
@@ -371,6 +486,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 remember_retry_pin: true,
                 last_mouse_sent: Instant::now(),
                 mouse_down: [false; 3],
+                is_fullscreen: false,
             });
         }
 
@@ -446,110 +562,161 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 Color32::from_rgb(100, 116, 139)
             };
 
-            egui::TopBottomPanel::top("native_viewer_toolbar")
-                .exact_height(46.0)
-                .show(ctx, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.label(RichText::new(&host_name).strong().size(14.0));
-                        ui.label(
-                            RichText::new(if p2p_ok { "⚡ P2P Directo" } else { "Conectando P2P..." })
-                                .size(11.5)
-                                .color(if p2p_ok { success } else { muted }),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "{} FPS  {} kbps{}",
-                                live_fps,
-                                live_kbps,
-                                rtt_ms.map(|r| format!("  {} ms", r)).unwrap_or_default()
-                            ))
-                            .font(FontId::monospace(11.0))
-                            .color(muted),
-                        );
+            if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+                v.is_fullscreen = !v.is_fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(v.is_fullscreen));
+            }
 
-                        if displays.len() > 1 {
-                            egui::ComboBox::from_id_salt("native_disp_sel")
-                                .selected_text(format!("Pantalla {}", v.selected_display + 1))
-                                .show_ui(ui, |ui| {
-                                    for (idx, d) in displays.iter().enumerate() {
-                                        if ui
-                                            .selectable_value(
-                                                &mut v.selected_display,
-                                                idx,
-                                                format!("Pantalla {} ({}x{})", idx + 1, d.width, d.height),
-                                            )
-                                            .clicked()
-                                        {
-                                            v.handle.send_stream_config(
-                                                v.fps,
-                                                v.bitrate_kbps,
-                                                idx,
-                                                v.scale,
-                                                true,
-                                            );
+            if !v.is_fullscreen {
+                egui::TopBottomPanel::top("native_viewer_toolbar")
+                    .exact_height(46.0)
+                    .show(ctx, |ui| {
+                        ui.horizontal_centered(|ui| {
+                            ui.label(RichText::new(&host_name).strong().size(14.0));
+                            ui.label(
+                                RichText::new(if p2p_ok { "⚡ P2P Directo" } else { "Conectando P2P..." })
+                                    .size(11.5)
+                                    .color(if p2p_ok { success } else { muted }),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} FPS  {} kbps{}",
+                                    live_fps,
+                                    live_kbps,
+                                    rtt_ms.map(|r| format!("  {} ms", r)).unwrap_or_default()
+                                ))
+                                .font(FontId::monospace(11.0))
+                                .color(muted),
+                            );
+
+                            if displays.len() > 1 {
+                                egui::ComboBox::from_id_salt("native_disp_sel")
+                                    .selected_text(format!("Pantalla {}", v.selected_display + 1))
+                                    .show_ui(ui, |ui| {
+                                        for (idx, d) in displays.iter().enumerate() {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut v.selected_display,
+                                                    idx,
+                                                    format!("Pantalla {} ({}x{})", idx + 1, d.width, d.height),
+                                                )
+                                                .clicked()
+                                            {
+                                                v.handle.send_stream_config(
+                                                    v.fps,
+                                                    v.bitrate_kbps,
+                                                    idx,
+                                                    v.scale,
+                                                    true,
+                                                );
+                                            }
                                         }
-                                    }
-                                });
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("✕ Desconectar").color(Color32::WHITE),
-                                    )
-                                    .fill(danger),
-                                )
-                                .clicked()
-                            {
-                                close_viewer = true;
+                                    });
                             }
 
-                            if ui.button("Ultra 60 FPS").clicked() {
-                                v.fps = 60;
-                                v.bitrate_kbps = 16000;
-                                v.scale = 1.0;
-                                v.handle.send_stream_config(60, 16000, v.selected_display, 1.0, true);
-                            }
-
-                            if ui.button(if v.show_chat { "Ocultar Chat" } else { "Chat" }).clicked() {
-                                v.show_chat = !v.show_chat;
-                            }
-
-                            if voice_active {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("Colgar").color(Color32::WHITE),
+                                            RichText::new("✕ Desconectar").color(Color32::WHITE),
                                         )
                                         .fill(danger),
                                     )
                                     .clicked()
                                 {
-                                    v.handle.end_voice_call();
+                                    close_viewer = true;
                                 }
-                                if ui
-                                    .button(if voice_muted { "Activar Mic" } else { "Silenciar Mic" })
-                                    .clicked()
-                                {
-                                    v.handle.set_voice_muted(!voice_muted);
-                                }
-                            } else if ui.button("Voz").clicked() {
-                                v.handle.start_voice_call();
-                            }
 
-                            if permissions.allow_audio {
                                 if ui
-                                    .button(if v.audio_muted { "Audio: Off" } else { "Audio: On" })
+                                    .button("⛶ Pantalla completa")
+                                    .on_hover_text("Pantalla completa (F11)")
                                     .clicked()
                                 {
-                                    v.audio_muted = !v.audio_muted;
-                                    v.handle.set_audio_muted(v.audio_muted);
+                                    v.is_fullscreen = true;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                                 }
-                            }
+
+                                if ui.button("Ultra 60 FPS").clicked() {
+                                    v.fps = 60;
+                                    v.bitrate_kbps = 16000;
+                                    v.scale = 1.0;
+                                    v.handle.send_stream_config(60, 16000, v.selected_display, 1.0, true);
+                                }
+
+                                if ui.button(if v.show_chat { "Ocultar Chat" } else { "Chat" }).clicked() {
+                                    v.show_chat = !v.show_chat;
+                                }
+
+                                if voice_active {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Colgar").color(Color32::WHITE),
+                                            )
+                                            .fill(danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        v.handle.end_voice_call();
+                                    }
+                                    if ui
+                                        .button(if voice_muted { "Activar Mic" } else { "Silenciar Mic" })
+                                        .clicked()
+                                    {
+                                        v.handle.set_voice_muted(!voice_muted);
+                                    }
+                                } else if ui.button("Voz").clicked() {
+                                    v.handle.start_voice_call();
+                                }
+
+                                if permissions.allow_audio {
+                                    if ui
+                                        .button(if v.audio_muted { "Audio: Off" } else { "Audio: On" })
+                                        .clicked()
+                                    {
+                                        v.audio_muted = !v.audio_muted;
+                                        v.handle.set_audio_muted(v.audio_muted);
+                                    }
+                                }
+                            });
                         });
                     });
-                });
+            } else {
+                egui::Area::new(egui::Id::new("native_fs_pill"))
+                    .anchor(egui::Align2::CENTER_TOP, [0.0, 6.0])
+                    .order(egui::Order::Foreground)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 210))
+                            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(148, 163, 184, 70)))
+                            .corner_radius(CornerRadius::same(16))
+                            .inner_margin(Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} • {} FPS", host_name, live_fps))
+                                            .size(11.5)
+                                            .color(Color32::WHITE),
+                                    );
+                                    if ui.button("⛶ Salir (F11)").clicked() {
+                                        v.is_fullscreen = false;
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("✕ Desconectar").color(Color32::WHITE),
+                                            )
+                                            .fill(danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        close_viewer = true;
+                                    }
+                                });
+                            });
+                    });
+            }
 
             if v.show_chat {
                 egui::SidePanel::right("native_viewer_chat")
@@ -705,6 +872,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                             for ev in events {
                                 match ev {
                                     egui::Event::Key { key, pressed, .. } => {
+                                        if key == egui::Key::F11 {
+                                            continue;
+                                        }
                                         if let Some((code, k)) = egui_key_to_code(key) {
                                             v.handle.send_key_event(code.into(), k.into(), pressed);
                                         }
@@ -748,6 +918,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 self.open_native_viewer(ctx, &tid, new_pin);
             } else if close_viewer {
                 if let Some(prev) = self.active_viewer.take() {
+                    if prev.is_fullscreen {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    }
                     prev.handle.disconnect();
                 }
             }
@@ -756,9 +929,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         fn switch_to_webview(&mut self, ctx: &egui::Context) {
             self.cfg.preferences.ui_mode = "webview".into();
             self.cfg.save();
+            if let Some(v) = self.active_viewer.take() {
+                v.handle.disconnect();
+            }
             if let Some(a) = self.agent.take() {
                 a.stop();
             }
+            // CRITICAL: release the single-instance mutex BEFORE spawning `--webview`,
+            // otherwise the new WebView2 process sees the lock held and exits immediately!
+            crate::single_instance::release();
             if let Ok(exe) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe).arg("--webview").spawn();
             }
@@ -820,8 +999,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
 
     impl eframe::App for NativeRemoteApp {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            if self.update_exit_requested.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
             self.apply_theme(ctx);
             if self.active_viewer.is_some() {
+                if self.widget_mode {
+                    self.exit_widget_mode(ctx);
+                }
                 ctx.request_repaint_after(Duration::from_millis(16));
                 self.render_native_viewer(ctx);
                 return;
@@ -852,6 +1038,152 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                     st.toast.as_ref().map(|(m, _)| m.clone()),
                 )
             };
+
+            // Auto-show / auto-close compact floating host widget when a remote session starts/ends
+            if let Some(first_session) = sessions.first() {
+                if self.cfg.preferences.show_host_widget
+                    && self.widget_auto_shown_for.as_deref() != Some(first_session.session_id.as_str())
+                {
+                    self.widget_auto_shown_for = Some(first_session.session_id.clone());
+                    self.enter_widget_mode(ctx);
+                }
+            } else {
+                self.widget_auto_shown_for = None;
+                if self.widget_mode {
+                    self.exit_widget_mode(ctx);
+                }
+            }
+
+            if self.widget_mode && !sessions.is_empty() {
+                let s = sessions[0].clone();
+                let (voice_active, voice_muted, chat_msgs) = {
+                    let st = self.shared.lock().unwrap();
+                    (st.voice_active, st.voice_muted, st.chat_messages.clone())
+                };
+                egui::CentralPanel::default()
+                    .frame(
+                        Frame::new()
+                            .fill(Color32::from_rgb(15, 23, 42))
+                            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 189, 248, 110)))
+                            .corner_radius(CornerRadius::same(
+                                self.cfg.preferences.widget_border_radius.min(24) as u8,
+                            ))
+                            .inner_margin(Margin::symmetric(10, 8)),
+                    )
+                    .show(ctx, |ui| {
+                        // Allow dragging the borderless widget by its background
+                        if ui.interact(ui.max_rect(), ui.id().with("widget_drag"), egui::Sense::drag()).dragged() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("● {}", s.viewer_name))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(success),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("✕ Desconectar").color(Color32::WHITE),
+                                        )
+                                        .fill(danger),
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(a) = &self.agent {
+                                        a.disconnect_session(s.session_id.clone());
+                                    }
+                                }
+                                if ui.button("⬜").on_hover_text("Volver a la ventana principal").clicked() {
+                                    self.exit_widget_mode(ctx);
+                                }
+                                if self.cfg.preferences.widget_show_chat_button {
+                                    if ui.button("Chat").clicked() {
+                                        self.show_chat = !self.show_chat;
+                                        let h = if self.show_chat { 270.0 } else { 56.0 };
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                            Vec2::new(410.0, h),
+                                        ));
+                                    }
+                                }
+                                if voice_active {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Colgar").color(Color32::WHITE),
+                                            )
+                                            .fill(danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        if let Some(a) = &self.agent {
+                                            a.voice_control(s.session_id.clone(), "end".into());
+                                        }
+                                    }
+                                    if ui.button(if voice_muted { "Mic Off" } else { "Mic On" }).clicked() {
+                                        if let Some(a) = &self.agent {
+                                            a.voice_control(
+                                                s.session_id.clone(),
+                                                if voice_muted { "unmute".into() } else { "mute".into() },
+                                            );
+                                        }
+                                    }
+                                } else if ui.button("Voz").clicked() {
+                                    if let Some(a) = &self.agent {
+                                        a.voice_control(s.session_id.clone(), "start".into());
+                                    }
+                                }
+                            });
+                        });
+
+                        if self.show_chat {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .max_height(155.0)
+                                .show(ui, |ui| {
+                                    for (sender, text, is_self) in &chat_msgs {
+                                        let prefix = if *is_self { "Tú" } else { sender.as_str() };
+                                        ui.label(
+                                            RichText::new(format!("{}: {}", prefix, text))
+                                                .size(11.5)
+                                                .color(Color32::WHITE),
+                                        );
+                                    }
+                                });
+                            ui.horizontal(|ui| {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.chat_input)
+                                        .hint_text("Escribe un mensaje...")
+                                        .desired_width(ui.available_width() - 62.0),
+                                );
+                                if ui.button("Enviar").clicked()
+                                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                {
+                                    let txt = self.chat_input.trim().to_string();
+                                    if !txt.is_empty() {
+                                        if let Some(a) = &self.agent {
+                                            a.send_chat(
+                                                s.session_id.clone(),
+                                                self.cfg.device_name.clone(),
+                                                txt.clone(),
+                                            );
+                                        }
+                                        self.shared.lock().unwrap().chat_messages.push((
+                                            self.cfg.device_name.clone(),
+                                            txt,
+                                            true,
+                                        ));
+                                        self.chat_input.clear();
+                                    }
+                                }
+                            });
+                        }
+                    });
+                return;
+            }
 
             // ============================================================
             // Left Sidebar
@@ -1045,6 +1377,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                         a.disconnect_session(s.session_id.clone());
                                                     }
                                                 }
+                                                if ui.button("Widget").on_hover_text("Cambiar a widget flotante compacto").clicked() {
+                                                    self.enter_widget_mode(ctx);
+                                                }
                                                 if ui.button("Chat").clicked() {
                                                     self.show_chat = !self.show_chat;
                                                 }
@@ -1194,6 +1529,27 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 .clicked()
                             {
                                 self.switch_to_webview(ctx);
+                            }
+                            let upd_snapshot = self.update_info.lock().ok().and_then(|g| g.clone());
+                            if let Some(info) = upd_snapshot {
+                                if info.has_update {
+                                    let is_updating = self.updating_app.load(Ordering::SeqCst);
+                                    let lbl = if is_updating {
+                                        "Actualizando...".to_string()
+                                    } else {
+                                        format!("⬇ Actualizar a {}", info.latest_tag)
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !is_updating,
+                                            egui::Button::new(RichText::new(lbl).color(Color32::WHITE))
+                                                .fill(success),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.trigger_update(info.windows_url);
+                                    }
+                                }
                             }
                             ui.label(
                                 RichText::new("🔒 Cifrado E2E AES-256-GCM")
@@ -1575,12 +1931,70 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                         }
                                     }
                                 } else {
-                                    ui.label(
-                                        RichText::new("✓ Acceso directo en el Escritorio ya creado")
-                                            .size(11.5)
-                                            .color(success),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("✓ Acceso directo en el Escritorio ya creado")
+                                                .size(11.5)
+                                                .color(success),
+                                        );
+                                        if ui.button("↻ Actualizar icono").clicked() {
+                                            match shortcut::create() {
+                                                Ok(_) => self.notify("Icono del acceso directo actualizado"),
+                                                Err(e) => self.notify(e),
+                                            }
+                                        }
+                                    });
                                 }
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    let is_checking = self.checking_update.load(Ordering::SeqCst);
+                                    let is_updating = self.updating_app.load(Ordering::SeqCst);
+                                    if ui
+                                        .add_enabled(
+                                            !is_checking && !is_updating,
+                                            egui::Button::new(if is_checking {
+                                                "Buscando actualizaciones..."
+                                            } else {
+                                                "↻ Buscar actualizaciones"
+                                            }),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.check_updates(true);
+                                    }
+                                    let upd = self.update_info.lock().ok().and_then(|g| g.clone());
+                                    if let Some(info) = upd {
+                                        if info.has_update {
+                                            if ui
+                                                .add_enabled(
+                                                    !is_updating,
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "⬇ Instalar {}",
+                                                            info.latest_tag
+                                                        ))
+                                                        .color(Color32::WHITE),
+                                                    )
+                                                    .fill(success),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.trigger_update(info.windows_url);
+                                            }
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "✓ v{} actualizada",
+                                                    info.current_version
+                                                ))
+                                                .size(11.5)
+                                                .color(success),
+                                            );
+                                        }
+                                    }
+                                });
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
                                     ui.label("Modo de interfaz:");

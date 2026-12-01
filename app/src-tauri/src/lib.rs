@@ -1071,6 +1071,7 @@ pub(crate) mod shortcut {
     }
 
     pub fn create() -> Result<String, String> {
+        const ICON_ICO: &[u8] = include_bytes!("../icons/icon.ico");
         let lnk = desktop_shortcut_path()
             .ok_or_else(|| "No se pudo encontrar la carpeta del Escritorio".to_string())?;
         let exe = std::env::current_exe()
@@ -1079,6 +1080,21 @@ pub(crate) mod shortcut {
             .parent()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
+
+        // Extract the official multi-resolution icon.ico into the config folder so
+        // Windows Explorer never shows a stale cached icon from an older .exe build.
+        let icon_path = super::AppConfig::config_path()
+            .parent()
+            .map(|d| d.join("RemoteConnect-logo.ico"))
+            .unwrap_or_else(|| exe.with_file_name("RemoteConnect-logo.ico"));
+        if let Some(parent) = icon_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let icon_location = if std::fs::write(&icon_path, ICON_ICO).is_ok() {
+            format!("{},0", icon_path.to_string_lossy().replace('\'', "''"))
+        } else {
+            format!("{},0", exe.to_string_lossy().replace('\'', "''"))
+        };
 
         let lnk_str = lnk.to_string_lossy().replace('\'', "''");
         let exe_str = exe.to_string_lossy().replace('\'', "''");
@@ -1089,7 +1105,7 @@ pub(crate) mod shortcut {
              $s = $ws.CreateShortcut('{lnk_str}'); \
              $s.TargetPath = '{exe_str}'; \
              $s.WorkingDirectory = '{dir_str}'; \
-             $s.IconLocation = '{exe_str},0'; \
+             $s.IconLocation = '{icon_location}'; \
              $s.Description = 'RemoteConnect — Escritorio Remoto E2E'; \
              $s.Save()"
         );
@@ -1102,6 +1118,10 @@ pub(crate) mod shortcut {
 
         if !status.success() {
             return Err("No se pudo crear el acceso directo en el Escritorio".into());
+        }
+        unsafe {
+            use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
         }
         Ok(lnk.to_string_lossy().to_string())
     }
@@ -1147,62 +1167,62 @@ fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
     )
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn check_latest_release_sync() -> Result<LatestReleaseInfo, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    // Follow GitHub's /releases/latest redirect (no 60 req/hr API rate limit!)
+    let out = std::process::Command::new("curl.exe")
+        .args([
+            "-fsSLI",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "https://github.com/mrryzensor/RemoteConnnect/releases/latest",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Error consultando actualizaciones: {}", e))?;
+
+    if !out.status.success() {
+        return Err("No se pudo conectar con GitHub Releases".into());
+    }
+    let effective = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = effective
+        .rsplit('/')
+        .next()
+        .filter(|s| s.starts_with('v') || s.starts_with('V'))
+        .ok_or_else(|| format!("No se pudo detectar versión desde {}", effective))?
+        .to_string();
+
+    let has_update = parse_semver_tuple(&tag) > parse_semver_tuple(&current_version);
+    let windows_url = format!(
+        "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Portable-x64.exe",
+        tag
+    );
+    let android_url = format!(
+        "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Android-arm64.apk",
+        tag
+    );
+    Ok(LatestReleaseInfo {
+        current_version,
+        latest_tag: tag,
+        has_update,
+        windows_url,
+        android_url,
+    })
+}
+
 #[tauri::command]
 async fn check_latest_release() -> Result<LatestReleaseInfo, String> {
-    #[allow(unused_variables)]
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-        let tag = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            // Follow GitHub's /releases/latest redirect (no 60 req/hr API rate limit!)
-            let out = std::process::Command::new("curl.exe")
-                .args([
-                    "-fsSLI",
-                    "-o",
-                    "NUL",
-                    "-w",
-                    "%{url_effective}",
-                    "https://github.com/mrryzensor/RemoteConnnect/releases/latest",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| format!("Error consultando actualizaciones: {}", e))?;
-
-            if !out.status.success() {
-                return Err("No se pudo conectar con GitHub Releases".into());
-            }
-            let effective = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let tag = effective
-                .rsplit('/')
-                .next()
-                .filter(|s| s.starts_with('v') || s.starts_with('V'))
-                .ok_or_else(|| format!("No se pudo detectar versión desde {}", effective))?
-                .to_string();
-            Ok(tag)
-        })
-        .await
-        .map_err(|e| format!("Error interno: {}", e))??;
-
-        let has_update = parse_semver_tuple(&tag) > parse_semver_tuple(&current_version);
-        let windows_url = format!(
-            "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Portable-x64.exe",
-            tag
-        );
-        let android_url = format!(
-            "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Android-arm64.apk",
-            tag
-        );
-        return Ok(LatestReleaseInfo {
-            current_version,
-            latest_tag: tag,
-            has_update,
-            windows_url,
-            android_url,
-        });
+        tokio::task::spawn_blocking(check_latest_release_sync)
+            .await
+            .map_err(|e| format!("Error interno: {}", e))?
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1279,6 +1299,56 @@ fn uninstall_system_service(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn install_windows_update_sync(download_url: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("No se encontró el ejecutable: {}", e))?;
+    let temp_exe = std::env::temp_dir().join("RemoteConnect-update.exe");
+    let temp_str = temp_exe.to_string_lossy().to_string();
+
+    let status = std::process::Command::new("curl.exe")
+        .args(["-fsSL", "--retry", "2", "-o", &temp_str, &download_url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("Error ejecutando descarga: {}", e))?;
+    if !status.success() {
+        return Err(format!("Descarga fallida (código {:?})", status.code()));
+    }
+    let meta =
+        fs::metadata(&temp_exe).map_err(|e| format!("Archivo descargado inválido: {}", e))?;
+    if meta.len() < 1_000_000 {
+        let _ = fs::remove_file(&temp_exe);
+        return Err("El archivo descargado es demasiado pequeño o está incompleto".into());
+    }
+
+    let is_bg = std::env::args().any(|a| a == "--background");
+    single_instance::release();
+
+    if win_service::is_service_installed() {
+        win_service::apply_update_elevated(&temp_exe, &current_exe, is_bg)?;
+        return Ok(());
+    }
+
+    let old_exe = current_exe.with_extension(format!("exe.old.{}", std::process::id()));
+    fs::rename(&current_exe, &old_exe)
+        .map_err(|e| format!("No se pudo reemplazar el ejecutable actual: {}", e))?;
+    if let Err(copy_err) = fs::copy(&temp_exe, &current_exe) {
+        let _ = fs::rename(&old_exe, &current_exe);
+        return Err(format!("No se pudo copiar la nueva versión: {}", copy_err));
+    }
+    let _ = fs::remove_file(&temp_exe);
+
+    let mut cmd = std::process::Command::new(&current_exe);
+    if is_bg {
+        cmd.arg("--background");
+    }
+    let _ = cmd.spawn();
+    Ok(())
 }
 
 #[tauri::command]

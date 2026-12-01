@@ -5250,21 +5250,27 @@ dependencies = [
 
 [[package]]
 name = "remoteconnect-desktop"
-version = "0.1.19"
+version = "0.1.62"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
+ "chrono",
  "directories",
  "eframe",
+ "futures-util",
  "hostname",
  "remoteconnect-agent",
  "remoteconnect-protocol",
+ "rustls",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "webrtc",
  "windows 0.61.3",
 ]
 

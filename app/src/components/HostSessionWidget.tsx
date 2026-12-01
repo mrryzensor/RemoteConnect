@@ -98,7 +98,7 @@ export function HostSessionWidget() {
       .then((fn) => {
         unlistenOpenChat = fn;
       })
-      .catch(() => {});
+      .catch(() => { });
 
     void onAgentEvent((ev) => {
       if (ev.event === "session_started") {
@@ -159,8 +159,8 @@ export function HostSessionWidget() {
       ? `${current.viewer_name} (+${sessions.length - 1})`
       : current.viewer_name
     : everConnected
-    ? "Desconectado"
-    : "Sin conexión";
+      ? "Desconectado"
+      : "Sin conexión";
 
   const formatTimer = (secs: number) => {
     const m = String(Math.floor(secs / 60)).padStart(2, "0");
