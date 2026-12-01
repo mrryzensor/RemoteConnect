@@ -387,8 +387,8 @@ export function RemoteViewer({
         const lan = Boolean(isLan);
         setIsLanP2p(mode === "p2p" && lan);
         if (mode === "p2p" && lan && !userAdjustedQualityRef.current) {
-          // Red local (LAN): activar calidad Ultra (16 Mbps, escala 100%) por defecto
-          const lanFps = Math.max(30, effectivePrefs.default_fps);
+          // Red local (LAN): activar 60 FPS + calidad Ultra (16 Mbps, escala 100%) por defecto
+          const lanFps = 60;
           setFps(lanFps);
           setBitrateKbps(16000);
           setScale(1.0);
@@ -399,7 +399,7 @@ export function RemoteViewer({
             1.0,
             !isTouchDevice || touchMode === "cursor"
           );
-          flashToast("Red local (LAN) detectada — Calidad Ultra (16 Mbps) activada");
+          flashToast("Red local (LAN) detectada — Ultra 60 FPS (16 Mbps) activado");
         } else if (mode === "p2p" && !lan) {
           flashToast("Conexión directa P2P activa (latencia mínima)");
         }
@@ -911,7 +911,7 @@ export function RemoteViewer({
     if (isTouchDevice && touchMode === "cursor") return;
     if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
     const now = performance.now();
-    if (now - lastMoveSentRef.current < 16) return; // ~60 Hz ultra-responsive mouse
+    if (now - lastMoveSentRef.current < 8) return; // ~120 Hz ultra-smooth mouse
     lastMoveSentRef.current = now;
     const { x, y } = getNormalizedCoords(e);
     clientRef.current?.sendMouseMove(x, y);
@@ -1237,7 +1237,7 @@ export function RemoteViewer({
       }
 
       const now = performance.now();
-      if (now - lastMoveSentRef.current < 12) return;
+      if (now - lastMoveSentRef.current < 8) return;
       lastMoveSentRef.current = now;
       clientRef.current?.sendMouseMove(nx, ny);
       return;
@@ -2244,10 +2244,7 @@ export function RemoteViewer({
             <canvas
               ref={canvasRef}
               className="viewer-canvas"
-              style={{
-                touchAction: "none",
-                imageRendering: zoom > 1.25 ? "-webkit-optimize-contrast" : "auto",
-              }}
+              style={{ touchAction: "none" }}
               onMouseMove={handleMouseMove}
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}

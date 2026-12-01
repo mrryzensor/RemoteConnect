@@ -931,7 +931,7 @@ fn start_session(
                 }
                 // Backpressure: if P2P channel hasn't drained previous frame, wait briefly before encoding
                 if p2p_video.media_capacity() == 0 {
-                    std::thread::park_timeout(Duration::from_millis(3));
+                    std::thread::park_timeout(Duration::from_millis(1));
                     continue;
                 }
 
@@ -978,7 +978,7 @@ fn start_session(
                         // If DXGI already waited for DWM events, loop immediately with zero extra latency.
                         // On polling fallback (xcap), sleep briefly (8ms) so new UI changes are caught fast.
                         if !waited_event {
-                            let idle_sleep = Duration::from_millis(8);
+                            let idle_sleep = Duration::from_millis(4);
                             let elapsed = frame_start.elapsed();
                             if elapsed < idle_sleep {
                                 std::thread::park_timeout(idle_sleep - elapsed);
