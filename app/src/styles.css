@@ -25,6 +25,7 @@
   --accent: #44c2b7;
   --accent-strong: #2d398f;
   --accent-indigo: #7a39cb;
+  --btn-primary-fg: #ffffff;
   --accent-soft: rgba(68, 194, 183, 0.14);
   --accent-gradient: #2d398f;
 
@@ -71,8 +72,9 @@
   --text-muted: #64748b;
 
   --accent: #2d398f;
-  --accent-strong: #242e75;
+  --accent-strong: #2d398f;
   --accent-indigo: #7a39cb;
+  --btn-primary-fg: #ffffff;
   --accent-soft: rgba(45, 57, 143, 0.10);
   --accent-gradient: #2d398f;
 
@@ -482,13 +484,13 @@ input::placeholder {
 
 .btn-primary {
   background: var(--accent-strong);
-  color: #ffffff;
+  color: var(--btn-primary-fg);
   box-shadow: var(--shadow-accent);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-indigo);
-  box-shadow: 0 10px 26px rgba(122, 57, 203, 0.34);
+  filter: brightness(1.08);
+  box-shadow: 0 10px 26px var(--accent-soft);
 }
 
 .btn-primary:disabled {
@@ -660,7 +662,6 @@ input::placeholder {
 .connect-hero {
   background: var(--bg-hero);
   border: 1px solid var(--border);
-  border-top: 3px solid var(--accent);
   border-radius: 18px;
   padding: 26px;
   box-shadow: var(--shadow-md);

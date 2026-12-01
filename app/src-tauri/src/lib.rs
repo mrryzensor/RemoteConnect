@@ -92,6 +92,9 @@ fn default_widget_opacity() -> u8 {
 fn default_widget_position() -> String {
     "bottom_right".into()
 }
+fn default_theme_accent() -> String {
+    "#2D398F".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPreferences {
@@ -125,6 +128,8 @@ pub struct UserPreferences {
     pub ui_mode: String,
     #[serde(default = "default_right_click_gesture")]
     pub right_click_gesture: String,
+    #[serde(default = "default_theme_accent")]
+    pub theme_accent: String,
 }
 
 impl Default for UserPreferences {
@@ -145,6 +150,7 @@ impl Default for UserPreferences {
             prefer_p2p: true,
             ui_mode: default_ui_mode(),
             right_click_gesture: default_right_click_gesture(),
+            theme_accent: default_theme_accent(),
         }
     }
 }

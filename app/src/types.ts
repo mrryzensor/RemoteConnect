@@ -35,6 +35,7 @@ export interface UserPreferences {
   prefer_p2p: boolean;
   ui_mode: "auto" | "webview" | "native";
   right_click_gesture: "long_press" | "two_finger_tap";
+  theme_accent: string;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -53,6 +54,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   prefer_p2p: true,
   ui_mode: "auto",
   right_click_gesture: "long_press",
+  theme_accent: "#2D398F",
 };
 
 export interface AppConfig {

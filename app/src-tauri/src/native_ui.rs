@@ -55,6 +55,50 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         }
     }
 
+    fn parse_hex_color(hex: &str) -> [u8; 3] {
+        let s = hex.trim().trim_start_matches('#');
+        if s.len() == 6 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&s[0..2], 16),
+                u8::from_str_radix(&s[2..4], 16),
+                u8::from_str_radix(&s[4..6], 16),
+            ) {
+                return [r, g, b];
+            }
+        }
+        [0x2D, 0x39, 0x8F] // Azul marino predeterminado del logo
+    }
+
+    fn contrast_text_for(rgb: [u8; 3]) -> Color32 {
+        let lum = (0.299 * (rgb[0] as f32) + 0.587 * (rgb[1] as f32) + 0.114 * (rgb[2] as f32))
+            / 255.0;
+        if lum > 0.62 {
+            Color32::from_rgb(15, 23, 42)
+        } else {
+            Color32::WHITE
+        }
+    }
+
+    fn readable_accent(rgb: [u8; 3], dark_mode: bool) -> Color32 {
+        let lum = (0.299 * (rgb[0] as f32) + 0.587 * (rgb[1] as f32) + 0.114 * (rgb[2] as f32))
+            / 255.0;
+        if dark_mode && lum < 0.36 {
+            Color32::from_rgb(
+                ((rgb[0] as f32) + (255.0 - rgb[0] as f32) * 0.42).round() as u8,
+                ((rgb[1] as f32) + (255.0 - rgb[1] as f32) * 0.42).round() as u8,
+                ((rgb[2] as f32) + (255.0 - rgb[2] as f32) * 0.42).round() as u8,
+            )
+        } else if !dark_mode && lum > 0.68 {
+            Color32::from_rgb(
+                ((rgb[0] as f32) * 0.68).round() as u8,
+                ((rgb[1] as f32) * 0.68).round() as u8,
+                ((rgb[2] as f32) * 0.68).round() as u8,
+            )
+        } else {
+            Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+        }
+    }
+
     #[allow(dead_code)]
     fn server_ws_to_http(ws_url: &str) -> String {
         let s = ws_url
@@ -964,12 +1008,23 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
+        fn active_theme_rgb(&self) -> [u8; 3] {
+            let hex = if self.show_settings {
+                &self.prefs_draft.theme_accent
+            } else {
+                &self.cfg.preferences.theme_accent
+            };
+            parse_hex_color(hex)
+        }
+
         fn apply_theme(&self, ctx: &egui::Context) {
             let mut visuals = if self.dark_mode {
                 egui::Visuals::dark()
             } else {
                 egui::Visuals::light()
             };
+            let primary_rgb = self.active_theme_rgb();
+            let primary_col = Color32::from_rgb(primary_rgb[0], primary_rgb[1], primary_rgb[2]);
 
             if self.dark_mode {
                 visuals.panel_fill = Color32::from_rgb(10, 14, 26); // --bg-app
@@ -980,15 +1035,16 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                     Stroke::new(1.0, Color32::from_rgb(248, 250, 252));
                 visuals.widgets.inactive.bg_fill = Color32::from_rgb(24, 34, 64);
                 visuals.widgets.hovered.bg_fill = Color32::from_rgb(33, 46, 84);
-                visuals.widgets.active.bg_fill = Color32::from_rgb(68, 194, 183);
-                visuals.selection.bg_fill = Color32::from_rgb(45, 57, 143);
+                visuals.widgets.active.bg_fill = primary_col;
+                visuals.selection.bg_fill = primary_col;
             } else {
                 visuals.panel_fill = Color32::from_rgb(244, 246, 251);
                 visuals.window_fill = Color32::from_rgb(255, 255, 255);
                 visuals.extreme_bg_color = Color32::from_rgb(239, 243, 250);
                 visuals.widgets.inactive.bg_fill = Color32::from_rgb(239, 243, 250);
                 visuals.widgets.hovered.bg_fill = Color32::from_rgb(226, 232, 245);
-                visuals.selection.bg_fill = Color32::from_rgb(45, 57, 143);
+                visuals.widgets.active.bg_fill = primary_col;
+                visuals.selection.bg_fill = primary_col;
             }
 
             visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
@@ -1034,11 +1090,10 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             }
             ctx.request_repaint_after(Duration::from_millis(250));
 
-            let accent = if self.dark_mode {
-                Color32::from_rgb(68, 194, 183)
-            } else {
-                Color32::from_rgb(45, 57, 143)
-            };
+            let primary_rgb = self.active_theme_rgb();
+            let primary_fill = Color32::from_rgb(primary_rgb[0], primary_rgb[1], primary_rgb[2]);
+            let primary_fg = contrast_text_for(primary_rgb);
+            let accent = readable_accent(primary_rgb, self.dark_mode);
             let muted = Color32::from_rgb(148, 163, 184);
             let success = Color32::from_rgb(68, 194, 183);
             let danger = Color32::from_rgb(241, 94, 61);
@@ -1691,9 +1746,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                         egui::Button::new(
                                             RichText::new("▶ Conectar")
                                                 .strong()
-                                                .color(Color32::WHITE),
+                                                .color(primary_fg),
                                         )
-                                        .fill(Color32::from_rgb(2, 132, 199)),
+                                        .fill(primary_fill),
                                     )
                                     .clicked()
                                 {
@@ -2005,6 +2060,36 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     });
                                 }
                                 ui.checkbox(&mut self.dark_mode, "Tema oscuro");
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Color principal (colores del logo o personalizado):").size(12.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    let presets = [
+                                        ("Azul marino", "#2D398F", Color32::from_rgb(45, 57, 143)),
+                                        ("Celeste", "#44C2B7", Color32::from_rgb(68, 194, 183)),
+                                        ("Morado", "#7A39CB", Color32::from_rgb(122, 57, 203)),
+                                        ("Naranja", "#F15E3D", Color32::from_rgb(241, 94, 61)),
+                                        ("Mostaza", "#F7C430", Color32::from_rgb(247, 196, 48)),
+                                    ];
+                                    for (name, hex, col) in presets {
+                                        let selected = self.prefs_draft.theme_accent.eq_ignore_ascii_case(hex);
+                                        let lbl_fg = contrast_text_for([col.r(), col.g(), col.b()]);
+                                        let mut btn = egui::Button::new(
+                                            RichText::new(name).size(11.5).color(lbl_fg),
+                                        )
+                                        .fill(col);
+                                        if selected {
+                                            btn = btn.stroke(Stroke::new(2.0, Color32::WHITE));
+                                        }
+                                        if ui.add(btn).clicked() {
+                                            self.prefs_draft.theme_accent = hex.into();
+                                        }
+                                    }
+                                    let mut rgb = parse_hex_color(&self.prefs_draft.theme_accent);
+                                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                        self.prefs_draft.theme_accent =
+                                            format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                                    }
+                                });
                                 ui.add_space(6.0);
                                 if !shortcut::exists() {
                                     if ui

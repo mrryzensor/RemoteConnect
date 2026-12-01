@@ -16,6 +16,7 @@ import {
   type AppConfig,
   type UserPreferences,
 } from "../types";
+import { LOGO_COLOR_PRESETS } from "../lib/themeAccent";
 import {
   createDesktopShortcut,
   getSystemServiceStatus,
@@ -31,8 +32,10 @@ interface Props {
   config: AppConfig;
   appVersion: string;
   theme: "dark" | "light";
+  themeAccent: string;
   autostartEnabled: boolean;
   onToggleTheme: () => void;
+  onChangeThemeAccent: (hex: string) => void;
   onToggleAutostart: (next: boolean) => Promise<void>;
   onCheckUpdates: () => Promise<string>;
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
@@ -50,8 +53,10 @@ export function SettingsModal({
   config,
   appVersion,
   theme,
+  themeAccent,
   autostartEnabled,
   onToggleTheme,
+  onChangeThemeAccent,
   onToggleAutostart,
   onCheckUpdates,
   onSavePreferences,
@@ -447,7 +452,7 @@ export function SettingsModal({
               </>
             )}
 
-            <div className="card">
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <label className="toggle-row">
                 <div>
                   <strong>Tema oscuro</strong>
@@ -464,6 +469,110 @@ export function SettingsModal({
                   <span className="switch-slider" />
                 </span>
               </label>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div>
+                    <strong>Color principal de la aplicación</strong>
+                    <div className="toggle-desc">
+                      Colores oficiales del logotipo o cualquier color personalizado
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      fontFamily: "var(--mono)",
+                      fontSize: 12,
+                      color: "var(--text-secondary)",
+                      padding: "3px 8px",
+                      borderRadius: 6,
+                      background: "var(--bg-input)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    {(prefs.theme_accent || themeAccent).toUpperCase()}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {LOGO_COLOR_PRESETS.map((preset) => {
+                    const currentHex = (prefs.theme_accent || themeAccent).toUpperCase();
+                    const isSelected = currentHex === preset.hex.toUpperCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setPrefs((p) => ({ ...p, theme_accent: preset.hex }));
+                          onChangeThemeAccent(preset.hex);
+                        }}
+                        title={`${preset.label} (${preset.hex})`}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 10px",
+                          borderRadius: 9,
+                          fontSize: 12,
+                          fontWeight: 600,
+                          background: isSelected ? "var(--accent-soft)" : "var(--bg-input)",
+                          border: isSelected
+                            ? "1.5px solid var(--accent)"
+                            : "1px solid var(--border)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: 999,
+                            background: preset.hex,
+                            border: "1px solid rgba(255,255,255,0.28)",
+                            flexShrink: 0,
+                          }}
+                        />
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+
+                  <label
+                    title="Elegir color personalizado"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "4px 10px",
+                      borderRadius: 9,
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: "var(--bg-input)",
+                      border: "1px solid var(--border)",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    <input
+                      type="color"
+                      value={(prefs.theme_accent || themeAccent).toUpperCase()}
+                      onChange={(e) => {
+                        const hex = e.target.value.toUpperCase();
+                        setPrefs((p) => ({ ...p, theme_accent: hex }));
+                        onChangeThemeAccent(hex);
+                      }}
+                      style={{
+                        width: 20,
+                        height: 20,
+                        border: "none",
+                        padding: 0,
+                        background: "transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                    Personalizado
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>

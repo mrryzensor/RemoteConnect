@@ -60,6 +60,7 @@ import { ApprovalModal } from "./components/ApprovalModal";
 import { HostSessionWidget } from "./components/HostSessionWidget";
 import { RemoteViewer } from "./components/RemoteViewer";
 import { SettingsModal } from "./components/SettingsModal";
+import { applyAccentTheme, DEFAULT_THEME_ACCENT } from "./lib/themeAccent";
 
 interface ActiveViewerSession {
   targetDeviceId: string;
@@ -67,6 +68,7 @@ interface ActiveViewerSession {
 }
 
 const THEME_KEY = "remoteconnect_theme";
+const ACCENT_KEY = "remoteconnect_accent";
 
 function getInitialTheme(): "dark" | "light" {
   try {
@@ -78,6 +80,16 @@ function getInitialTheme(): "dark" | "light" {
   return window.matchMedia?.("(prefers-color-scheme: light)").matches
     ? "light"
     : "dark";
+}
+
+function getInitialAccent(): string {
+  try {
+    const saved = localStorage.getItem(ACCENT_KEY);
+    if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved.toUpperCase();
+  } catch {
+    // ignore
+  }
+  return DEFAULT_THEME_ACCENT;
 }
 
 export default function App() {
@@ -94,6 +106,7 @@ export default function App() {
 
 function MainApp() {
   const [theme, setTheme] = useState<"dark" | "light">(getInitialTheme);
+  const [themeAccent, setThemeAccent] = useState<string>(getInitialAccent);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -207,15 +220,17 @@ function MainApp() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    const applied = applyAccentTheme(themeAccent, theme);
     if (/Android/i.test(navigator.userAgent)) {
       document.documentElement.classList.add("is-android");
     }
     try {
       localStorage.setItem(THEME_KEY, theme);
+      localStorage.setItem(ACCENT_KEY, applied);
     } catch {
       // ignore
     }
-  }, [theme]);
+  }, [theme, themeAccent]);
 
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
@@ -244,6 +259,9 @@ function MainApp() {
     void (async () => {
       const cfg = await getConfig();
       setConfig(cfg);
+      if (cfg.preferences?.theme_accent) {
+        setThemeAccent(cfg.preferences.theme_accent);
+      }
       setServerUrlDraft(cfg.server_url);
       setAuthTokenDraft(cfg.auth_token ?? "");
       setDeviceNameDraft(cfg.device_name);
@@ -261,6 +279,9 @@ function MainApp() {
     let unlistenCfg: (() => void) | undefined;
     void onConfigUpdated((updated) => {
       setConfig(updated);
+      if (updated.preferences?.theme_accent) {
+        setThemeAccent(updated.preferences.theme_accent);
+      }
     }).then((fn) => {
       unlistenCfg = fn;
     });
@@ -1319,8 +1340,10 @@ function MainApp() {
             config={config}
             appVersion={appVersion}
             theme={theme}
+            themeAccent={themeAccent}
             autostartEnabled={autostartEnabled}
             onToggleTheme={toggleTheme}
+            onChangeThemeAccent={(hex) => setThemeAccent(hex)}
             onCheckUpdates={() => checkAndAutoUpdate(true)}
             onToggleAutostart={async (next) => {
               try {
