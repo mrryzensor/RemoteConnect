@@ -1,6 +1,7 @@
 # Rust build outputs
 /target/
 app/src-tauri/target/
+app/src-tauri/target-build/
 **/*.rs.bk
 
 # Node / Vite frontend
