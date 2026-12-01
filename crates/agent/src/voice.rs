@@ -20,8 +20,9 @@ pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 pub const PACKET_VOICE_PCM: u8 = 0x05;
 
 /// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
-/// on local speakers so speaker bleed never bounces back or causes acoustic feedback screech.
-const ECHO_SUPPRESS_TAIL_MS: u64 = 280;
+/// on local speakers (+WASAPI output latency + room reverb tail) so speaker bleed never
+/// bounces back or causes infinite echo / acoustic feedback screech.
+const ECHO_SUPPRESS_TAIL_MS: u64 = 420;
 
 pub fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -104,8 +105,8 @@ pub fn spawn_mic_capture(
                 let i1 = (i0 + 1).min(len - 1);
                 let frac = (idx - (i0 as f64)) as f32;
                 let raw_s = mono_samples[i0] + (mono_samples[i1] - mono_samples[i0]) * frac;
-                // 1-pole DC-blocking high-pass filter removes DC hum & clicks
-                let s = raw_s - *hp_x + 0.992 * *hp_y;
+                // 1-pole high-pass filter (~100 Hz at 16 kHz) removes DC offset & 50/60 Hz ground hum
+                let s = raw_s - *hp_x + 0.96 * *hp_y;
                 *hp_x = raw_s;
                 *hp_y = s;
                 let sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
@@ -128,7 +129,7 @@ pub fn spawn_mic_capture(
                                 < ECHO_SUPPRESS_TAIL_MS
                         })
                         .unwrap_or(false);
-                    if !speaker_active && peak > 220 {
+                    if !speaker_active && peak > 450 {
                         let _ = tx_c.send(VoiceChunk {
                             sample_rate: VOICE_SAMPLE_RATE,
                             channels: 1,
@@ -277,6 +278,7 @@ impl VoicePlayer {
         let out_rate: Arc<Mutex<u32>> = Arc::new(Mutex::new(48_000));
         let queue_c = queue.clone();
         let out_rate_c = out_rate.clone();
+        let last_pb_thread = last_playback_ms.clone();
 
         std::thread::spawn(move || {
             let host = cpal::default_host();
@@ -304,9 +306,11 @@ impl VoicePlayer {
 
             let err_fn = |err| warn!("Voice speaker playback error: {}", err);
 
+            let last_pb_cb = last_pb_thread.clone();
             let stream_res = match sample_format {
                 SampleFormat::F32 => {
                     let q = queue_c.clone();
+                    let pb = last_pb_cb.clone();
                     device.build_output_stream(
                         &stream_config,
                         move |data: &mut [f32], _| {
@@ -318,11 +322,18 @@ impl VoicePlayer {
                                 }
                             };
                             let frames = data.len() / dev_ch;
+                            let mut audible = false;
                             for f in 0..frames {
                                 let s = guard.pop_front().unwrap_or(0.0);
+                                if s.abs() > 0.008 {
+                                    audible = true;
+                                }
                                 for c in 0..dev_ch {
                                     data[f * dev_ch + c] = s;
                                 }
+                            }
+                            if audible {
+                                pb.store(now_epoch_ms(), Ordering::Relaxed);
                             }
                         },
                         err_fn,
@@ -331,6 +342,7 @@ impl VoicePlayer {
                 }
                 SampleFormat::I16 => {
                     let q = queue_c.clone();
+                    let pb = last_pb_cb.clone();
                     device.build_output_stream(
                         &stream_config,
                         move |data: &mut [i16], _| {
@@ -342,11 +354,19 @@ impl VoicePlayer {
                                 }
                             };
                             let frames = data.len() / dev_ch;
+                            let mut audible = false;
                             for f in 0..frames {
-                                let s = (guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) as i16;
+                                let raw = guard.pop_front().unwrap_or(0.0);
+                                if raw.abs() > 0.008 {
+                                    audible = true;
+                                }
+                                let s = (raw.clamp(-1.0, 1.0) * 32767.0) as i16;
                                 for c in 0..dev_ch {
                                     data[f * dev_ch + c] = s;
                                 }
+                            }
+                            if audible {
+                                pb.store(now_epoch_ms(), Ordering::Relaxed);
                             }
                         },
                         err_fn,
@@ -355,6 +375,7 @@ impl VoicePlayer {
                 }
                 SampleFormat::U16 => {
                     let q = queue_c.clone();
+                    let pb = last_pb_cb.clone();
                     device.build_output_stream(
                         &stream_config,
                         move |data: &mut [u16], _| {
@@ -366,11 +387,19 @@ impl VoicePlayer {
                                 }
                             };
                             let frames = data.len() / dev_ch;
+                            let mut audible = false;
                             for f in 0..frames {
-                                let s = ((guard.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0) * 32767.0) + 32768.0) as u16;
+                                let raw = guard.pop_front().unwrap_or(0.0);
+                                if raw.abs() > 0.008 {
+                                    audible = true;
+                                }
+                                let s = ((raw.clamp(-1.0, 1.0) * 32767.0) + 32768.0) as u16;
                                 for c in 0..dev_ch {
                                     data[f * dev_ch + c] = s;
                                 }
+                            }
+                            if audible {
+                                pb.store(now_epoch_ms(), Ordering::Relaxed);
                             }
                         },
                         err_fn,
@@ -403,6 +432,13 @@ impl VoicePlayer {
             queue,
             out_rate,
             last_playback_ms,
+        }
+    }
+
+    /// Immediately flush any buffered PCM audio (e.g. mute system loopback when a voice call starts).
+    pub fn clear(&self) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.clear();
         }
     }
 

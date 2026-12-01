@@ -314,23 +314,12 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             });
         }
 
-        fn enter_widget_mode(&mut self, ctx: &egui::Context) {
+        fn enter_widget_mode(&mut self) {
             self.widget_mode = true;
-            let h = if self.show_chat { 270.0 } else { 56.0 };
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::AlwaysOnTop,
-            ));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(410.0, h)));
         }
 
-        fn exit_widget_mode(&mut self, ctx: &egui::Context) {
+        fn exit_widget_mode(&mut self) {
             self.widget_mode = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::Normal,
-            ));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1120.0, 740.0)));
         }
 
         fn notify(&self, msg: impl Into<String>) {
@@ -618,7 +607,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("✕ Desconectar").color(Color32::WHITE),
+                                            RichText::new("X Desconectar").color(Color32::WHITE),
                                         )
                                         .fill(danger),
                                     )
@@ -628,7 +617,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 }
 
                                 if ui
-                                    .button("⛶ Pantalla completa")
+                                    .button("Pantalla completa")
                                     .on_hover_text("Pantalla completa (F11)")
                                     .clicked()
                                 {
@@ -670,7 +659,13 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 }
 
                                 if permissions.allow_audio {
-                                    if ui
+                                    if voice_active {
+                                        ui.label(
+                                            RichText::new("Audio PC: Off (Voz)")
+                                                .size(11.0)
+                                                .color(muted),
+                                        );
+                                    } else if ui
                                         .button(if v.audio_muted { "Audio: Off" } else { "Audio: On" })
                                         .clicked()
                                     {
@@ -687,7 +682,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                     .order(egui::Order::Foreground)
                     .show(ctx, |ui| {
                         Frame::new()
-                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 210))
+                            .fill(Color32::from_rgba_unmultiplied(15, 23, 42, 220))
                             .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(148, 163, 184, 70)))
                             .corner_radius(CornerRadius::same(16))
                             .inner_margin(Margin::symmetric(10, 4))
@@ -698,14 +693,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                             .size(11.5)
                                             .color(Color32::WHITE),
                                     );
-                                    if ui.button("⛶ Salir (F11)").clicked() {
+                                    if ui.button("Salir (F11)").clicked() {
                                         v.is_fullscreen = false;
                                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                                     }
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("✕ Desconectar").color(Color32::WHITE),
+                                                RichText::new("X Desconectar").color(Color32::WHITE),
                                             )
                                             .fill(danger),
                                         )
@@ -1006,7 +1001,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             self.apply_theme(ctx);
             if self.active_viewer.is_some() {
                 if self.widget_mode {
-                    self.exit_widget_mode(ctx);
+                    self.exit_widget_mode();
                 }
                 ctx.request_repaint_after(Duration::from_millis(16));
                 self.render_native_viewer(ctx);
@@ -1039,18 +1034,19 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 )
             };
 
-            // Auto-show / auto-close compact floating host widget when a remote session starts/ends
+            // Auto-show / auto-close the INDEPENDENT floating host widget window
+            // (never resizes or moves the main application window!)
             if let Some(first_session) = sessions.first() {
                 if self.cfg.preferences.show_host_widget
                     && self.widget_auto_shown_for.as_deref() != Some(first_session.session_id.as_str())
                 {
                     self.widget_auto_shown_for = Some(first_session.session_id.clone());
-                    self.enter_widget_mode(ctx);
+                    self.enter_widget_mode();
                 }
             } else {
                 self.widget_auto_shown_for = None;
                 if self.widget_mode {
-                    self.exit_widget_mode(ctx);
+                    self.exit_widget_mode();
                 }
             }
 
@@ -1060,129 +1056,194 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                     let st = self.shared.lock().unwrap();
                     (st.voice_active, st.voice_muted, st.chat_messages.clone())
                 };
-                egui::CentralPanel::default()
-                    .frame(
-                        Frame::new()
-                            .fill(Color32::from_rgb(15, 23, 42))
-                            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(56, 189, 248, 110)))
-                            .corner_radius(CornerRadius::same(
-                                self.cfg.preferences.widget_border_radius.min(24) as u8,
-                            ))
-                            .inner_margin(Margin::symmetric(10, 8)),
-                    )
-                    .show(ctx, |ui| {
-                        // Allow dragging the borderless widget by its background
-                        if ui.interact(ui.max_rect(), ui.id().with("widget_drag"), egui::Sense::drag()).dragged() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("● {}", s.viewer_name))
-                                    .size(12.5)
-                                    .strong()
-                                    .color(success),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("✕ Desconectar").color(Color32::WHITE),
-                                        )
-                                        .fill(danger),
-                                    )
-                                    .clicked()
-                                {
-                                    if let Some(a) = &self.agent {
-                                        a.disconnect_session(s.session_id.clone());
-                                    }
-                                }
-                                if ui.button("⬜").on_hover_text("Volver a la ventana principal").clicked() {
-                                    self.exit_widget_mode(ctx);
-                                }
-                                if self.cfg.preferences.widget_show_chat_button {
-                                    if ui.button("Chat").clicked() {
-                                        self.show_chat = !self.show_chat;
-                                        let h = if self.show_chat { 270.0 } else { 56.0 };
-                                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
-                                            Vec2::new(410.0, h),
-                                        ));
-                                    }
-                                }
-                                if voice_active {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Colgar").color(Color32::WHITE),
+                let widget_h = if self.show_chat { 270.0 } else { 54.0 };
+                let widget_id = egui::ViewportId::from_hash_of("rc_native_host_widget");
+                let builder = egui::ViewportBuilder::default()
+                    .with_title("RemoteConnect Widget")
+                    .with_decorations(false)
+                    .with_always_on_top()
+                    .with_taskbar(false)
+                    .with_resizable(false)
+                    .with_inner_size(Vec2::new(410.0, widget_h));
+
+                let mut close_widget = false;
+                let mut toggle_chat = false;
+                let mut disconnect_sid: Option<String> = None;
+                let mut voice_cmd: Option<(String, String)> = None;
+                let mut send_chat_msg: Option<(String, String)> = None;
+                let radius = self.cfg.preferences.widget_border_radius.min(24) as u8;
+                let show_chat_btn = self.cfg.preferences.widget_show_chat_button;
+                let show_chat_now = self.show_chat;
+
+                ctx.show_viewport_immediate(widget_id, builder, |wctx, _class| {
+                    if wctx.input(|i| i.viewport().close_requested()) {
+                        close_widget = true;
+                    }
+                    egui::CentralPanel::default()
+                        .frame(
+                            Frame::new()
+                                .fill(Color32::from_rgb(15, 23, 42))
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(56, 189, 248, 120),
+                                ))
+                                .corner_radius(CornerRadius::same(radius))
+                                .inner_margin(Margin::symmetric(10, 8)),
+                        )
+                        .show(wctx, |ui| {
+                            if ui
+                                .interact(
+                                    ui.max_rect(),
+                                    ui.id().with("widget_drag_bg"),
+                                    egui::Sense::drag(),
+                                )
+                                .dragged()
+                            {
+                                wctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                            ui.horizontal(|ui| {
+                                let (dot_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
+                                ui.painter()
+                                    .circle_filled(dot_rect.center(), 4.5, success);
+                                ui.label(
+                                    RichText::new(&s.viewer_name)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(success),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("X Desconectar")
+                                                        .color(Color32::WHITE),
+                                                )
+                                                .fill(danger),
                                             )
-                                            .fill(danger),
-                                        )
-                                        .clicked()
-                                    {
-                                        if let Some(a) = &self.agent {
-                                            a.voice_control(s.session_id.clone(), "end".into());
+                                            .clicked()
+                                        {
+                                            disconnect_sid = Some(s.session_id.clone());
                                         }
-                                    }
-                                    if ui.button(if voice_muted { "Mic Off" } else { "Mic On" }).clicked() {
-                                        if let Some(a) = &self.agent {
-                                            a.voice_control(
-                                                s.session_id.clone(),
-                                                if voice_muted { "unmute".into() } else { "mute".into() },
+                                        if ui
+                                            .button("-")
+                                            .on_hover_text("Ocultar widget flotante")
+                                            .clicked()
+                                        {
+                                            close_widget = true;
+                                        }
+                                        if show_chat_btn && ui.button("Chat").clicked() {
+                                            toggle_chat = true;
+                                        }
+                                        if voice_active {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Colgar")
+                                                            .color(Color32::WHITE),
+                                                    )
+                                                    .fill(danger),
+                                                )
+                                                .clicked()
+                                            {
+                                                voice_cmd =
+                                                    Some((s.session_id.clone(), "end".into()));
+                                            }
+                                            if ui
+                                                .button(if voice_muted {
+                                                    "Mic Off"
+                                                } else {
+                                                    "Mic On"
+                                                })
+                                                .clicked()
+                                            {
+                                                voice_cmd = Some((
+                                                    s.session_id.clone(),
+                                                    if voice_muted {
+                                                        "unmute".into()
+                                                    } else {
+                                                        "mute".into()
+                                                    },
+                                                ));
+                                            }
+                                        } else if ui.button("Voz").clicked() {
+                                            voice_cmd =
+                                                Some((s.session_id.clone(), "start".into()));
+                                        }
+                                    },
+                                );
+                            });
+
+                            if show_chat_now {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .max_height(155.0)
+                                    .show(ui, |ui| {
+                                        for (sender, text, is_self) in &chat_msgs {
+                                            let prefix =
+                                                if *is_self { "Tú" } else { sender.as_str() };
+                                            ui.label(
+                                                RichText::new(format!("{}: {}", prefix, text))
+                                                    .size(11.5)
+                                                    .color(Color32::WHITE),
                                             );
                                         }
-                                    }
-                                } else if ui.button("Voz").clicked() {
-                                    if let Some(a) = &self.agent {
-                                        a.voice_control(s.session_id.clone(), "start".into());
-                                    }
-                                }
-                            });
-                        });
-
-                        if self.show_chat {
-                            ui.add_space(6.0);
-                            ui.separator();
-                            egui::ScrollArea::vertical()
-                                .max_height(155.0)
-                                .show(ui, |ui| {
-                                    for (sender, text, is_self) in &chat_msgs {
-                                        let prefix = if *is_self { "Tú" } else { sender.as_str() };
-                                        ui.label(
-                                            RichText::new(format!("{}: {}", prefix, text))
-                                                .size(11.5)
-                                                .color(Color32::WHITE),
-                                        );
+                                    });
+                                ui.horizontal(|ui| {
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.chat_input)
+                                            .hint_text("Escribe un mensaje...")
+                                            .desired_width(ui.available_width() - 62.0),
+                                    );
+                                    if ui.button("Enviar").clicked()
+                                        || (resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                    {
+                                        let txt = self.chat_input.trim().to_string();
+                                        if !txt.is_empty() {
+                                            send_chat_msg = Some((s.session_id.clone(), txt));
+                                            self.chat_input.clear();
+                                        }
                                     }
                                 });
-                            ui.horizontal(|ui| {
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.chat_input)
-                                        .hint_text("Escribe un mensaje...")
-                                        .desired_width(ui.available_width() - 62.0),
-                                );
-                                if ui.button("Enviar").clicked()
-                                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                {
-                                    let txt = self.chat_input.trim().to_string();
-                                    if !txt.is_empty() {
-                                        if let Some(a) = &self.agent {
-                                            a.send_chat(
-                                                s.session_id.clone(),
-                                                self.cfg.device_name.clone(),
-                                                txt.clone(),
-                                            );
-                                        }
-                                        self.shared.lock().unwrap().chat_messages.push((
-                                            self.cfg.device_name.clone(),
-                                            txt,
-                                            true,
-                                        ));
-                                        self.chat_input.clear();
-                                    }
-                                }
-                            });
-                        }
-                    });
-                return;
+                            }
+                        });
+                });
+
+                if close_widget {
+                    self.exit_widget_mode();
+                }
+                if toggle_chat {
+                    self.show_chat = !self.show_chat;
+                    let next_h = if self.show_chat { 270.0 } else { 54.0 };
+                    ctx.send_viewport_cmd_to(
+                        widget_id,
+                        egui::ViewportCommand::InnerSize(Vec2::new(410.0, next_h)),
+                    );
+                }
+                if let Some(sid) = disconnect_sid {
+                    if let Some(a) = &self.agent {
+                        a.disconnect_session(sid);
+                    }
+                }
+                if let Some((sid, act)) = voice_cmd {
+                    if let Some(a) = &self.agent {
+                        a.voice_control(sid, act);
+                    }
+                }
+                if let Some((sid, txt)) = send_chat_msg {
+                    if let Some(a) = &self.agent {
+                        a.send_chat(sid, self.cfg.device_name.clone(), txt.clone());
+                    }
+                    self.shared.lock().unwrap().chat_messages.push((
+                        self.cfg.device_name.clone(),
+                        txt,
+                        true,
+                    ));
+                }
             }
 
             // ============================================================
@@ -1377,8 +1438,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                         a.disconnect_session(s.session_id.clone());
                                                     }
                                                 }
-                                                if ui.button("Widget").on_hover_text("Cambiar a widget flotante compacto").clicked() {
-                                                    self.enter_widget_mode(ctx);
+                                                if ui.button("Widget").on_hover_text("Mostrar ventana flotante independiente").clicked() {
+                                                    self.enter_widget_mode();
                                                 }
                                                 if ui.button("Chat").clicked() {
                                                     self.show_chat = !self.show_chat;

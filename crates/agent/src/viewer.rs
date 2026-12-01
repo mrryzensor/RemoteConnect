@@ -295,7 +295,9 @@ async fn run_viewer_session(
 
     // Dedicated OS thread for OpenH264 H.264 -> RGBA8 decoding (never blocks Tokio/UI!)
     let session_alive = Arc::new(AtomicBool::new(true));
-    let (h264_tx, mut h264_rx) = mpsc::channel::<Vec<u8>>(4);
+    let (h264_tx, mut h264_rx) = mpsc::channel::<Vec<u8>>(32);
+    let (kf_req_tx, mut kf_req_rx) = mpsc::unbounded_channel::<()>();
+    let need_kf_reset = Arc::new(AtomicBool::new(false));
     let frames_counter = Arc::new(AtomicU32::new(0));
     let bytes_counter = Arc::new(AtomicU64::new(0));
     {
@@ -303,6 +305,8 @@ async fn run_viewer_session(
         let repaint_dec = repaint.clone();
         let frames_c = frames_counter.clone();
         let alive_dec = session_alive.clone();
+        let need_kf_dec = need_kf_reset.clone();
+        let kf_tx_dec = kf_req_tx.clone();
         std::thread::spawn(move || {
             let Ok(mut decoder) = Decoder::new() else {
                 warn!("Failed to initialize OpenH264 native decoder");
@@ -310,6 +314,7 @@ async fn run_viewer_session(
             };
             let mut seq: u64 = 0;
             let mut awaiting_kf = true;
+            let mut consecutive_none: u32 = 0;
             while alive_dec.load(Ordering::Relaxed) {
                 let Some(pkt) = h264_rx.blocking_recv() else {
                     break;
@@ -318,29 +323,57 @@ async fn run_viewer_session(
                     continue;
                 }
                 let is_kf = pkt[1] == 1;
+                if need_kf_dec.swap(false, Ordering::AcqRel) && !is_kf {
+                    awaiting_kf = true;
+                    let _ = kf_tx_dec.send(());
+                }
                 if awaiting_kf && !is_kf {
                     continue;
                 }
                 if is_kf {
                     awaiting_kf = false;
+                    consecutive_none = 0;
                 }
                 let annex_b = &pkt[14..];
-                if let Ok(Some(yuv)) = decoder.decode(annex_b) {
-                    let (w, h) = yuv.dimensions();
-                    if w > 0 && h > 0 {
-                        let mut rgba = vec![255u8; w * h * 4];
-                        yuv.write_rgba8(&mut rgba);
-                        seq += 1;
-                        frames_c.fetch_add(1, Ordering::Relaxed);
-                        if let Ok(mut st) = state_dec.lock() {
-                            st.latest_frame = Some(DecodedRgbaFrame {
-                                width: w,
-                                height: h,
-                                rgba,
-                                seq,
-                            });
+                match decoder.decode(annex_b) {
+                    Ok(Some(yuv)) => {
+                        consecutive_none = 0;
+                        let (w, h) = yuv.dimensions();
+                        if w > 0 && h > 0 {
+                            let mut rgba = vec![255u8; w * h * 4];
+                            yuv.write_rgba8(&mut rgba);
+                            seq += 1;
+                            frames_c.fetch_add(1, Ordering::Relaxed);
+                            if let Ok(mut st) = state_dec.lock() {
+                                st.latest_frame = Some(DecodedRgbaFrame {
+                                    width: w,
+                                    height: h,
+                                    rgba,
+                                    seq,
+                                });
+                            }
+                            repaint_dec();
                         }
-                        repaint_dec();
+                    }
+                    Ok(None) => {
+                        consecutive_none += 1;
+                        if consecutive_none >= 15 {
+                            consecutive_none = 0;
+                            awaiting_kf = true;
+                            if let Ok(fresh) = Decoder::new() {
+                                decoder = fresh;
+                            }
+                            let _ = kf_tx_dec.send(());
+                        }
+                    }
+                    Err(e) => {
+                        warn!("OpenH264 native decode error (requesting keyframe): {}", e);
+                        consecutive_none = 0;
+                        awaiting_kf = true;
+                        if let Ok(fresh) = Decoder::new() {
+                            decoder = fresh;
+                        }
+                        let _ = kf_tx_dec.send(());
                     }
                 }
             }
@@ -371,17 +404,43 @@ async fn run_viewer_session(
     let mut ping_interval = tokio::time::interval(Duration::from_millis(2500));
     let mut ws_keepalive = tokio::time::interval(Duration::from_secs(15));
     let mut last_stats_time = Instant::now();
+    let mut last_kf_req = Instant::now() - Duration::from_secs(5);
+    let mut zero_fps_with_traffic_secs: u32 = 0;
 
     loop {
         tokio::select! {
+            Some(()) = kf_req_rx.recv() => {
+                if last_kf_req.elapsed() >= Duration::from_millis(600) {
+                    last_kf_req = Instant::now();
+                    if let Some(dc) = control_dc_slot.lock().await.as_ref() {
+                        if let Ok(json) = serde_json::to_string(&SessionMessage::RequestKeyframe) {
+                            let _ = dc.send_text(json).await;
+                        }
+                    }
+                }
+            }
+
             _ = stats_interval.tick() => {
                 let elapsed = last_stats_time.elapsed().as_secs_f64().max(0.5);
                 last_stats_time = Instant::now();
                 let f = frames_counter.swap(0, Ordering::Relaxed);
                 let b = bytes_counter.swap(0, Ordering::Relaxed);
-                if let Ok(mut st) = state.lock() {
+                let p2p_up = if let Ok(mut st) = state.lock() {
                     st.live_fps = ((f as f64) / elapsed).round() as u32;
                     st.live_kbps = (((b as f64) * 8.0) / 1000.0 / elapsed).round() as u32;
+                    st.p2p_connected
+                } else {
+                    false
+                };
+                if p2p_up && b > 512 && f == 0 {
+                    zero_fps_with_traffic_secs += 1;
+                    if zero_fps_with_traffic_secs >= 2 {
+                        zero_fps_with_traffic_secs = 0;
+                        need_kf_reset.store(true, Ordering::Release);
+                        let _ = kf_req_tx.send(());
+                    }
+                } else {
+                    zero_fps_with_traffic_secs = 0;
                 }
                 repaint();
             }
@@ -417,6 +476,7 @@ async fn run_viewer_session(
                     Some(ViewerCmd::StartVoice) => {
                         if !voice_active.swap(true, Ordering::SeqCst) {
                             voice_muted.store(false, Ordering::Relaxed);
+                            sys_audio_player.clear();
                             if let Ok(mut st) = state.lock() {
                                 st.voice_active = true;
                                 st.voice_muted = false;
@@ -626,6 +686,7 @@ async fn run_viewer_session(
                                     let va_msg = voice_active.clone();
                                     let vm_msg = voice_muted.clone();
                                     let duck_msg = voice_last_playback_ms.clone();
+                                    let sys_player_msg = sys_audio_player.clone();
                                     let mdc_msg = media_dc_slot.clone();
                                     control_dc.on_message(Box::new(move |msg: DataChannelMessage| {
                                         if msg.is_string {
@@ -653,6 +714,7 @@ async fn run_viewer_session(
                                                             if action == "start" || action == "accept" {
                                                                 if !va_msg.swap(true, Ordering::SeqCst) {
                                                                     vm_msg.store(false, Ordering::Relaxed);
+                                                                    sys_player_msg.clear();
                                                                     if let Ok(mut st) = st_msg.lock() {
                                                                         st.voice_active = true;
                                                                         st.voice_muted = false;
@@ -719,6 +781,8 @@ async fn run_viewer_session(
                                     let chunks: Arc<Mutex<HashMap<u16, ChunkAssembly>>> =
                                         Arc::new(Mutex::new(HashMap::new()));
                                     let h264_tx_c = h264_tx.clone();
+                                    let need_kf_c = need_kf_reset.clone();
+                                    let kf_tx_c = kf_req_tx.clone();
                                     let bytes_c = bytes_counter.clone();
                                     let sys_player = sys_audio_player.clone();
                                     let v_player = voice_player.clone();
@@ -772,7 +836,10 @@ async fn run_viewer_session(
                                             if let Some(pkt) = complete_pkt {
                                                 match pkt.first().copied() {
                                                     Some(PACKET_VIDEO_H264) => {
-                                                        let _ = h264_tx_c.try_send(pkt);
+                                                        if h264_tx_c.try_send(pkt).is_err() {
+                                                            need_kf_c.store(true, Ordering::Release);
+                                                            let _ = kf_tx_c.send(());
+                                                        }
                                                     }
                                                     Some(PACKET_AUDIO_PCM16) if pkt.len() > 7 => {
                                                         if !amuted.load(Ordering::Relaxed) && !vactive.load(Ordering::Relaxed) {
