@@ -179,7 +179,7 @@ struct LocalAndroidBridge {
 
 impl LocalAndroidBridge {
     fn spawn() -> Arc<Self> {
-        let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(8);
+        let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(32);
         let bridge = Arc::new(Self {
             frame_tx,
             kotlin_cmd_tx: Mutex::new(None),
@@ -276,20 +276,39 @@ impl AndroidP2p {
             let dc_slot = media_dc_slot.clone();
             let ready = media_ready.clone();
             let msg_id_gen = next_msg_id.clone();
+            let bridge_pump = bridge.clone();
             tokio::spawn(async move {
+                // Never forward P-frames after any drop/lag without a clean IDR keyframe
+                // (prevents H.264 macroblock smearing when scrolling rapidly on Android).
+                let mut awaiting_kf = true;
+                let mut last_kf_req = Instant::now() - Duration::from_secs(5);
                 loop {
                     match frame_rx.recv().await {
                         Ok(raw_packet) => {
                             if !ready.load(Ordering::Acquire) {
+                                awaiting_kf = true;
                                 continue;
                             }
                             let Some(dc) = dc_slot.lock().await.clone() else {
+                                awaiting_kf = true;
                                 continue;
                             };
+                            let is_kf = raw_packet.get(1).copied() == Some(1);
+                            if awaiting_kf && !is_kf {
+                                if last_kf_req.elapsed() >= Duration::from_millis(250) {
+                                    last_kf_req = Instant::now();
+                                    bridge_pump.send_kotlin_json(r#"{"cmd":"request_keyframe"}"#.into());
+                                }
+                                continue;
+                            }
                             let mut buffered = dc.buffered_amount().await;
                             if buffered > P2P_MAX_BUFFERED_BYTES {
-                                let is_kf = raw_packet.get(1).copied() == Some(1);
                                 if !is_kf {
+                                    awaiting_kf = true;
+                                    if last_kf_req.elapsed() >= Duration::from_millis(250) {
+                                        last_kf_req = Instant::now();
+                                        bridge_pump.send_kotlin_json(r#"{"cmd":"request_keyframe"}"#.into());
+                                    }
                                     continue;
                                 }
                                 let wait_start = Instant::now();
@@ -300,6 +319,9 @@ impl AndroidP2p {
                                     tokio::time::sleep(Duration::from_millis(5)).await;
                                     buffered = dc.buffered_amount().await;
                                 }
+                            }
+                            if is_kf {
+                                awaiting_kf = false;
                             }
                             let msg_id = msg_id_gen.fetch_add(1, Ordering::Relaxed);
                             let total_chunks =
@@ -317,11 +339,19 @@ impl AndroidP2p {
                                 if dc.send(&Bytes::from(framed)).await.is_err() {
                                     ready.store(false, Ordering::Release);
                                     *dc_slot.lock().await = None;
+                                    awaiting_kf = true;
                                     break;
                                 }
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            awaiting_kf = true;
+                            if last_kf_req.elapsed() >= Duration::from_millis(250) {
+                                last_kf_req = Instant::now();
+                                bridge_pump.send_kotlin_json(r#"{"cmd":"request_keyframe"}"#.into());
+                            }
+                            continue;
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }

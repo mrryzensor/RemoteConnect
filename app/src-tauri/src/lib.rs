@@ -1488,14 +1488,14 @@ fn set_phone_window_mode(app: AppHandle, active: bool, aspect: f64) {
 
         if active {
             let _ = win.unmaximize();
-            let _ = win.set_min_size(Some(tauri::LogicalSize::new(300.0, 480.0)));
+            let _ = win.set_min_size(Some(tauri::LogicalSize::new(280.0, 480.0)));
             let max_h = work_opt
                 .map(|w| (w.size.height as f64) / scale - 44.0)
                 .unwrap_or(840.0)
                 .clamp(540.0, 920.0);
-            let toolbar_h = 52.0;
             let clean_aspect = aspect.clamp(0.36, 0.72);
-            let target_w = ((max_h - toolbar_h) * clean_aspect + 16.0).clamp(320.0, 560.0);
+            // Toolbar & tab bar auto-hide in Phone Window mode, so wrap tightly around the phone!
+            let target_w = (max_h * clean_aspect + 6.0).clamp(300.0, 540.0);
             let _ = win.set_size(tauri::LogicalSize::new(target_w, max_h));
             let _ = win.center();
         } else {

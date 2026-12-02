@@ -610,7 +610,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(v.is_fullscreen));
             }
 
-            if !v.is_fullscreen {
+            if !v.is_fullscreen && !v.phone_window_mode {
                 egui::TopBottomPanel::top("native_viewer_toolbar")
                     .exact_height(46.0)
                     .show(ctx, |ui| {
@@ -683,7 +683,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                             if v.phone_window_mode {
                                                 let asp = (tsz.x / tsz.y.max(1.0)).clamp(0.36, 0.72);
                                                 let h = 840.0f32;
-                                                let w = ((h - 46.0) * asp + 16.0).clamp(320.0, 560.0);
+                                                let w = (h * asp + 6.0).clamp(300.0, 540.0);
                                                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                                                     Vec2::new(w, h),
                                                 ));
@@ -773,9 +773,22 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                             .size(11.5)
                                             .color(Color32::WHITE),
                                     );
-                                    if ui.button("Salir (F11)").clicked() {
-                                        v.is_fullscreen = false;
-                                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                                    let exit_lbl = if v.phone_window_mode && !v.is_fullscreen {
+                                        "Ventana normal"
+                                    } else {
+                                        "Salir (F11)"
+                                    };
+                                    if ui.button(exit_lbl).clicked() {
+                                        if v.is_fullscreen {
+                                            v.is_fullscreen = false;
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                                        }
+                                        if v.phone_window_mode {
+                                            v.phone_window_mode = false;
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                                Vec2::new(1120.0, 740.0),
+                                            ));
+                                        }
                                     }
                                     if ui
                                         .add(

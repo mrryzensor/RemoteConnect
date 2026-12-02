@@ -169,6 +169,10 @@ class ScreenCaptureService : Service() {
         setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        }
+        setInteger(MediaFormat.KEY_PRIORITY, 0)
       }
 
       val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)

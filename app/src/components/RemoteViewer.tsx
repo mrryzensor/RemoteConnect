@@ -199,10 +199,12 @@ export function RemoteViewer({
 
   useEffect(() => {
     phoneWindowModeRef.current = phoneWindowMode;
+    document.documentElement.classList.toggle("phone-window-mode", phoneWindowMode);
   }, [phoneWindowMode]);
 
   useEffect(() => {
     return () => {
+      document.documentElement.classList.remove("phone-window-mode");
       if (phoneWindowModeRef.current) {
         void setPhoneWindowMode(false, 16 / 9);
       }
@@ -1763,13 +1765,15 @@ export function RemoteViewer({
     }, 450);
   };
 
+  const isImmersive = isFullscreen || phoneWindowMode;
+
   return (
     <div
-      className={`viewer-shell ${isFullscreen ? "fullscreen" : ""} ${
-        isFullscreen && toolbarRevealed ? "toolbar-revealed" : ""
+      className={`viewer-shell ${isImmersive ? "fullscreen" : ""} ${
+        isImmersive && toolbarRevealed ? "toolbar-revealed" : ""
       }`}
     >
-      {isFullscreen && !toolbarRevealed && (
+      {isImmersive && !toolbarRevealed && (
         <div
           className="fullscreen-hover-zone"
           onMouseEnter={() => {
@@ -1867,12 +1871,12 @@ export function RemoteViewer({
       )}
 
       <div
-        className={`viewer-toolbar ${isFullscreen && toolbarRevealed ? "revealed" : ""}`}
+        className={`viewer-toolbar ${isImmersive && toolbarRevealed ? "revealed" : ""}`}
         onMouseEnter={() => {
-          if (isFullscreen) revealToolbar();
+          if (isImmersive) revealToolbar();
         }}
         onMouseLeave={() => {
-          if (isFullscreen) scheduleHideToolbar();
+          if (isImmersive) scheduleHideToolbar();
         }}
       >
         <div className="viewer-toolbar-group">
@@ -2133,6 +2137,10 @@ export function RemoteViewer({
               onClick={() => {
                 const next = !phoneWindowMode;
                 setIsPhoneWindowMode(next);
+                if (next) {
+                  setToolbarRevealed(false);
+                  setShowSettings(false);
+                }
                 const aspect = remoteDims.w / Math.max(1, remoteDims.h);
                 void setPhoneWindowMode(next, aspect);
               }}
@@ -2170,7 +2178,7 @@ export function RemoteViewer({
             Desconectar
           </button>
 
-          {isFullscreen && toolbarRevealed && (
+          {isImmersive && toolbarRevealed && (
             <button
               className="btn btn-secondary btn-sm"
               onClick={() => {
@@ -2185,7 +2193,7 @@ export function RemoteViewer({
           )}
         </div>
 
-        {showSettings && (!isFullscreen || toolbarRevealed) && (
+        {showSettings && (!isImmersive || toolbarRevealed) && (
           <div className="viewer-settings-bar">
             <div className="viewer-settings-presets">
               <button
