@@ -17,8 +17,12 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.DataOutputStream
@@ -40,9 +44,11 @@ class ScreenCaptureService : Service() {
   }
 
   private var mediaProjection: MediaProjection? = null
+  private var projectionCallback: MediaProjection.Callback? = null
   private var virtualDisplay: VirtualDisplay? = null
   private var encoder: MediaCodec? = null
   private val active = AtomicBoolean(false)
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,26 +60,57 @@ class ScreenCaptureService : Service() {
 
     val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
       ?: Activity.RESULT_CANCELED
-    @Suppress("DEPRECATION")
-    val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+    val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+    } else {
+      @Suppress("DEPRECATION")
+      intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+    }
     if (resultCode != Activity.RESULT_OK || resultData == null) {
       stopSelf()
       return START_NOT_STICKY
     }
 
-    startForegroundNotif()
+    try {
+      startForegroundNotif()
 
-    val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-    val projection = projMgr.getMediaProjection(resultCode, resultData)
-    if (projection == null) {
+      val projMgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+      val projection = projMgr.getMediaProjection(resultCode, resultData)
+      if (projection == null) {
+        mainHandler.post {
+          Toast.makeText(this, "No se pudo obtener MediaProjection", Toast.LENGTH_LONG).show()
+        }
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      mediaProjection = projection
+
+      // MANDATORY on Android 14 (API 34+): register a MediaProjection.Callback BEFORE
+      // calling createVirtualDisplay(), otherwise Android throws IllegalStateException!
+      val cb = object : MediaProjection.Callback() {
+        override fun onStop() {
+          Log.i("RemoteConnectHost", "MediaProjection stopped by system/user")
+          stopSelf()
+        }
+      }
+      projectionCallback = cb
+      projection.registerCallback(cb, mainHandler)
+
+      isRunning = true
+      active.set(true)
+
+      startCapturePipeline(projection)
+    } catch (e: Exception) {
+      Log.e("RemoteConnectHost", "Error starting screen capture", e)
+      mainHandler.post {
+        Toast.makeText(
+          this,
+          "Error iniciando captura: ${e.message ?: e.javaClass.simpleName}",
+          Toast.LENGTH_LONG
+        ).show()
+      }
       stopSelf()
-      return START_NOT_STICKY
     }
-    mediaProjection = projection
-    isRunning = true
-    active.set(true)
-
-    startCapturePipeline(projection)
     return START_NOT_STICKY
   }
 
@@ -139,13 +176,21 @@ class ScreenCaptureService : Service() {
         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
         surface,
         null,
-        null
+        mainHandler
       )
 
       thread(start = true) {
         streamLoop(codec, encW, encH)
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      Log.e("RemoteConnectHost", "Capture pipeline failed", e)
+      mainHandler.post {
+        Toast.makeText(
+          this,
+          "Error en captura de pantalla: ${e.message ?: e.javaClass.simpleName}",
+          Toast.LENGTH_LONG
+        ).show()
+      }
       stopSelf()
     }
   }
@@ -244,6 +289,11 @@ class ScreenCaptureService : Service() {
     isRunning = false
     try { virtualDisplay?.release() } catch (_: Exception) {}
     try { encoder?.stop(); encoder?.release() } catch (_: Exception) {}
+    try {
+      val cb = projectionCallback
+      if (cb != null) mediaProjection?.unregisterCallback(cb)
+    } catch (_: Exception) {}
+    projectionCallback = null
     try { mediaProjection?.stop() } catch (_: Exception) {}
     super.onDestroy()
   }
