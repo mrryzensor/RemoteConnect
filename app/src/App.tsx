@@ -308,6 +308,30 @@ function MainApp() {
             { session_id: ev.session_id, viewer_name: ev.viewer_name },
           ]);
           notify(`Sesión remota iniciada por ${ev.viewer_name}`);
+          // On Android Host: automatically open the "Compartir pantalla" system chooser
+          // when a PC connects if screen sharing is not already active!
+          try {
+            const hostBridge = (
+              window as unknown as {
+                AndroidHost?: {
+                  getHostStatusJson?: () => string;
+                  requestScreenShare?: () => void;
+                };
+              }
+            ).AndroidHost;
+            if (hostBridge) {
+              const raw = hostBridge.getHostStatusJson?.();
+              const parsed = raw ? (JSON.parse(raw) as { screenSharing?: boolean; accessibilityEnabled?: boolean }) : {};
+              if (!parsed.screenSharing) {
+                hostBridge.requestScreenShare?.();
+              }
+              if (!parsed.accessibilityEnabled) {
+                notify("Activa 'Control táctil (Accesibilidad)' para permitir control desde la PC");
+              }
+            }
+          } catch {
+            // ignore
+          }
           break;
         case "session_ended":
           setHostSessions((prev) => {

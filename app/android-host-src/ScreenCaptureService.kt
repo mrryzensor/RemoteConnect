@@ -21,7 +21,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -145,14 +147,21 @@ class ScreenCaptureService : Service() {
   }
 
   private fun startCapturePipeline(projection: MediaProjection) {
-    val dm = resources.displayMetrics
-    val rawW = dm.widthPixels.coerceAtLeast(360)
-    val rawH = dm.heightPixels.coerceAtLeast(360)
+    val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    val (rawW, rawH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val b = wm.maximumWindowMetrics.bounds
+      Pair(b.width().coerceAtLeast(360), b.height().coerceAtLeast(360))
+    } else {
+      val realDm = DisplayMetrics()
+      @Suppress("DEPRECATION")
+      wm.defaultDisplay.getRealMetrics(realDm)
+      Pair(realDm.widthPixels.coerceAtLeast(360), realDm.heightPixels.coerceAtLeast(360))
+    }
     val maxDim = 1080f
     val scale = if (maxOf(rawW, rawH) > maxDim) maxDim / maxOf(rawW, rawH) else 1f
     val encW = ((rawW * scale).toInt() / 16).coerceAtLeast(16) * 16
     val encH = ((rawH * scale).toInt() / 16).coerceAtLeast(16) * 16
-    val dpi = dm.densityDpi
+    val dpi = resources.displayMetrics.densityDpi
 
     try {
       val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
