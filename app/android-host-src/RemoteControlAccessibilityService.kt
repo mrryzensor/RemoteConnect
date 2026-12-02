@@ -157,7 +157,18 @@ class RemoteControlAccessibilityService : AccessibilityService() {
   private fun editFocusedText(isBackspace: Boolean, appendText: String?) {
     try {
       val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-      val existing = if (focused.isShowingHintText) "" else (focused.text?.toString() ?: "")
+      val rawText = focused.text?.toString() ?: ""
+      val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        focused.hintText?.toString()
+      } else {
+        null
+      }
+      // WhatsApp / Telegram / custom EditTexts often expose the placeholder ("Mensaje")
+      // in `focused.text` even when `isShowingHintText` is false!
+      val isPlaceholder = focused.isShowingHintText
+        || (!hintText.isNullOrEmpty() && rawText == hintText)
+        || (focused.textSelectionStart == 0 && focused.textSelectionEnd == 0 && !hintText.isNullOrEmpty() && rawText.equals(hintText, ignoreCase = true))
+      val existing = if (isPlaceholder) "" else rawText
       val next = when {
         isBackspace -> if (existing.isNotEmpty()) existing.dropLast(1) else ""
         appendText != null -> existing + appendText

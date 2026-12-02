@@ -157,7 +157,7 @@ class ScreenCaptureService : Service() {
       wm.defaultDisplay.getRealMetrics(realDm)
       Pair(realDm.widthPixels.coerceAtLeast(360), realDm.heightPixels.coerceAtLeast(360))
     }
-    val maxDim = 1080f
+    val maxDim = 1920f
     val scale = if (maxOf(rawW, rawH) > maxDim) maxDim / maxOf(rawW, rawH) else 1f
     val encW = ((rawW * scale).toInt() / 16).coerceAtLeast(16) * 16
     val encH = ((rawH * scale).toInt() / 16).coerceAtLeast(16) * 16
@@ -166,7 +166,7 @@ class ScreenCaptureService : Service() {
     try {
       val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000)
+        setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
         setInteger(MediaFormat.KEY_FRAME_RATE, 30)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
       }

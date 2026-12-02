@@ -1475,6 +1475,50 @@ fn show_main_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn set_phone_window_mode(app: AppHandle, active: bool, aspect: f64) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(win) = app.get_webview_window("main") {
+        let scale = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| m.scale_factor().max(0.5))
+            .unwrap_or(1.0);
+        let work_opt = win.current_monitor().ok().flatten().map(|m| *m.work_area());
+
+        if active {
+            let _ = win.unmaximize();
+            let _ = win.set_min_size(Some(tauri::LogicalSize::new(300.0, 480.0)));
+            let max_h = work_opt
+                .map(|w| (w.size.height as f64) / scale - 44.0)
+                .unwrap_or(840.0)
+                .clamp(540.0, 920.0);
+            let toolbar_h = 52.0;
+            let clean_aspect = aspect.clamp(0.36, 0.72);
+            let target_w = ((max_h - toolbar_h) * clean_aspect + 16.0).clamp(320.0, 560.0);
+            let _ = win.set_size(tauri::LogicalSize::new(target_w, max_h));
+            let _ = win.center();
+        } else {
+            let _ = win.set_min_size(Some(tauri::LogicalSize::new(760.0, 500.0)));
+            let max_w = work_opt
+                .map(|w| ((w.size.width as f64) / scale - 24.0).min(1160.0))
+                .unwrap_or(1160.0)
+                .max(760.0);
+            let max_h = work_opt
+                .map(|w| ((w.size.height as f64) / scale - 36.0).min(720.0))
+                .unwrap_or(720.0)
+                .max(500.0);
+            let _ = win.set_size(tauri::LogicalSize::new(max_w, max_h));
+            let _ = win.center();
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, active, aspect);
+    }
+}
+
+#[tauri::command]
 fn hide_widget_window(app: AppHandle) {
     hide_host_widget(&app);
 }
@@ -2349,6 +2393,7 @@ pub fn run() {
             set_autostart,
             set_viewer_mode,
             show_main_window,
+            set_phone_window_mode,
             hide_widget_window,
             resize_widget_window,
             voice_call_control,

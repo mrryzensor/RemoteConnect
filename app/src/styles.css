@@ -1076,6 +1076,17 @@ html.is-android .viewer-settings-slider {
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7);
 }
 
+.viewer-canvas-box.phone-frame {
+  border-radius: 28px;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14), 0 20px 56px rgba(0, 0, 0, 0.8);
+}
+
+.viewer-canvas-box.phone-frame .viewer-canvas {
+  border-radius: 28px;
+  box-shadow: none;
+}
+
 .virtual-cursor-arrow {
   position: absolute;
   width: 24px;

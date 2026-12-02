@@ -132,6 +132,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         last_mouse_pos: (f64, f64),
         mouse_down: [bool; 3],
         is_fullscreen: bool,
+        phone_window_mode: bool,
         mod_ctrl: bool,
         mod_shift: bool,
         mod_alt: bool,
@@ -525,6 +526,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 last_mouse_pos: (-1.0, -1.0),
                 mouse_down: [false; 3],
                 is_fullscreen: false,
+                phone_window_mode: false,
                 mod_ctrl: false,
                 mod_shift: false,
                 mod_alt: false,
@@ -666,6 +668,32 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     .clicked()
                                 {
                                     close_viewer = true;
+                                }
+
+                                if let Some(tex) = &v.texture {
+                                    let tsz = tex.size_vec2();
+                                    if tsz.y > tsz.x {
+                                        let lbl = if v.phone_window_mode {
+                                            "Ventana normal"
+                                        } else {
+                                            "Modo Celular"
+                                        };
+                                        if ui.button(lbl).clicked() {
+                                            v.phone_window_mode = !v.phone_window_mode;
+                                            if v.phone_window_mode {
+                                                let asp = (tsz.x / tsz.y.max(1.0)).clamp(0.36, 0.72);
+                                                let h = 840.0f32;
+                                                let w = ((h - 46.0) * asp + 16.0).clamp(320.0, 560.0);
+                                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                                    Vec2::new(w, h),
+                                                ));
+                                            } else {
+                                                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                                    Vec2::new(1120.0, 740.0),
+                                                ));
+                                            }
+                                        }
+                                    }
                                 }
 
                                 if ui
@@ -871,13 +899,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                             ui.min_rect().min + egui::vec2(pad_x, pad_y),
                             egui::vec2(draw_w, draw_h),
                         );
-                        ui.put(
-                            rect,
-                            egui::Image::from_texture(egui::load::SizedTexture::new(
-                                tex.id(),
-                                egui::vec2(draw_w, draw_h),
-                            )),
-                        );
+                        let is_portrait = tex_sz.y > tex_sz.x;
+                        let mut img = egui::Image::from_texture(egui::load::SizedTexture::new(
+                            tex.id(),
+                            egui::vec2(draw_w, draw_h),
+                        ));
+                        if is_portrait {
+                            img = img.corner_radius(CornerRadius::same(24));
+                        }
+                        ui.put(rect, img);
 
                         if permissions.allow_input && !v.show_chat {
                             let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
@@ -990,6 +1020,11 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 if let Some(prev) = self.active_viewer.take() {
                     if prev.is_fullscreen {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    }
+                    if prev.phone_window_mode {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                            1120.0, 740.0,
+                        )));
                     }
                     prev.handle.disconnect();
                 }

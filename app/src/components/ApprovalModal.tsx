@@ -99,9 +99,18 @@ export function ApprovalModal({ request, defaultPermissions, onDecision }: Props
           </label>
         </div>
 
-        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 10,
+            flexWrap: "wrap",
+            justifyContent: "flex-end",
+            width: "100%",
+          }}
+        >
           <button
             className="btn btn-danger"
+            style={{ flex: "1 1 120px" }}
             onClick={() => onDecision(request.session_id, false, perms)}
           >
             <X size={16} />
@@ -109,10 +118,11 @@ export function ApprovalModal({ request, defaultPermissions, onDecision }: Props
           </button>
           <button
             className="btn btn-primary"
+            style={{ flex: "2 1 180px" }}
             onClick={() => onDecision(request.session_id, true, perms)}
           >
             <Check size={16} />
-            Aceptar con estos permisos
+            Aceptar conexión
           </button>
         </div>
       </div>

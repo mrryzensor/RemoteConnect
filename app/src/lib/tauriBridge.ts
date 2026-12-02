@@ -202,6 +202,15 @@ export async function showMainWindow(): Promise<void> {
   }
 }
 
+export async function setPhoneWindowMode(
+  active: boolean,
+  aspect: number
+): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke("set_phone_window_mode", { active, aspect }).catch(() => {});
+  }
+}
+
 export async function hideWidgetWindow(): Promise<void> {
   if (isTauriEnv()) {
     await invoke("hide_widget_window").catch(() => {});

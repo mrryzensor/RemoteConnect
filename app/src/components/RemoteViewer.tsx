@@ -25,6 +25,7 @@ import {
   PhoneOff,
   Send,
   Sliders,
+  Smartphone,
   Square,
   Sun,
   Volume2,
@@ -37,6 +38,7 @@ import {
   isTauriEnv,
   onViewerMicPcm,
   saveRecordingFile,
+  setPhoneWindowMode,
   setViewerMicMuted,
   startViewerMic,
   stopViewerMic,
@@ -189,7 +191,23 @@ export function RemoteViewer({
   const virtualCursorRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
   const cursorElRef = useRef<SVGSVGElement | null>(null);
   const videoSizeRef = useRef<{ w: number; h: number }>({ w: 1920, h: 1080 });
+  const [remoteDims, setRemoteDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
+  const [phoneWindowMode, setIsPhoneWindowMode] = useState(false);
+  const phoneWindowModeRef = useRef(false);
   const [fitSize, setFitSize] = useState<{ width: number; height: number } | null>(null);
+  const isPortraitRemote = remoteDims.h > remoteDims.w;
+
+  useEffect(() => {
+    phoneWindowModeRef.current = phoneWindowMode;
+  }, [phoneWindowMode]);
+
+  useEffect(() => {
+    return () => {
+      if (phoneWindowModeRef.current) {
+        void setPhoneWindowMode(false, 16 / 9);
+      }
+    };
+  }, []);
   const fitSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [androidImeOpen, setAndroidImeOpen] = useState<boolean>(false);
   const androidImeHeightRef = useRef<number>(0);
@@ -342,6 +360,7 @@ export function RemoteViewer({
           canvas.width = w;
           canvas.height = h;
           videoSizeRef.current = { w, h };
+          setRemoteDims({ w, h });
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
@@ -366,6 +385,7 @@ export function RemoteViewer({
           canvas.width = width;
           canvas.height = height;
           videoSizeRef.current = { w: width, h: height };
+          setRemoteDims({ w: width, h: height });
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
@@ -2107,6 +2127,26 @@ export function RemoteViewer({
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
 
+          {isPortraitRemote && !isTouchDevice && isTauriEnv() && (
+            <button
+              className={`btn btn-sm ${phoneWindowMode ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => {
+                const next = !phoneWindowMode;
+                setIsPhoneWindowMode(next);
+                const aspect = remoteDims.w / Math.max(1, remoteDims.h);
+                void setPhoneWindowMode(next, aspect);
+              }}
+              title={
+                phoneWindowMode
+                  ? "Restaurar tamaño normal de ventana"
+                  : "Ajustar la ventana al tamaño exacto del celular"
+              }
+            >
+              <Smartphone size={14} />
+              {phoneWindowMode ? "Ventana normal" : "Modo Celular"}
+            </button>
+          )}
+
           <button
             className="icon-btn"
             onClick={toggleFullscreen}
@@ -2258,7 +2298,7 @@ export function RemoteViewer({
           }}
         >
           <div
-            className="viewer-canvas-box"
+            className={`viewer-canvas-box${isPortraitRemote ? " phone-frame" : ""}`}
             style={
               fitSize
                 ? { width: `${fitSize.width}px`, height: `${fitSize.height}px` }
