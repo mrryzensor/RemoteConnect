@@ -17,6 +17,44 @@ export interface SavedDevice {
   name: string;
   pin?: string | null;
   notes?: string | null;
+  mac_address?: string | null;
+}
+
+export interface BackstageDiskStat {
+  name: string;
+  free_gb: number;
+  total_gb: number;
+}
+
+export interface BackstageProcessStat {
+  pid: number;
+  name: string;
+  mem_mb: number;
+}
+
+export interface BackstageServiceStat {
+  name: string;
+  display_name: string;
+  status: string;
+}
+
+export interface BackstageSysInfo {
+  cpu_percent: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  temp_c: number | null;
+  uptime_secs: number;
+  mac_addresses: string[];
+  disks: BackstageDiskStat[];
+  processes: BackstageProcessStat[];
+  services: BackstageServiceStat[];
+}
+
+export interface BackstageExecResult {
+  request_id: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number;
 }
 
 export interface UserPreferences {

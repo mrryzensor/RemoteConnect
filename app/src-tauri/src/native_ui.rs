@@ -1037,6 +1037,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 name: format_id(&tid),
                                 pin: Some(pw.clone()),
                                 notes: None,
+                                mac_address: None,
                             });
                         }
                         self.cfg.save();
@@ -1838,6 +1839,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                 name: format_id(&clean_id),
                                                 pin: Some(pw.clone()),
                                                 notes: None,
+                                                mac_address: None,
                                             });
                                         }
                                         self.cfg.save();
@@ -2452,6 +2454,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     pin: Some(self.new_dev_pin.trim().to_string())
                                         .filter(|s| !s.is_empty()),
                                     notes: None,
+                                    mac_address: None,
                                 };
                                 self.cfg.saved_devices.retain(|d| d.id != clean);
                                 self.cfg.saved_devices.push(dev);

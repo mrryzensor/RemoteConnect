@@ -1,5 +1,7 @@
 import {
   DEFAULT_PERMISSIONS,
+  type BackstageExecResult,
+  type BackstageSysInfo,
   type ClipboardFileInfo,
   type DisplayInfo,
   type FileEntry,
@@ -11,6 +13,8 @@ const PACKET_VIDEO_JPEG = 0x01;
 const PACKET_AUDIO_PCM16 = 0x02;
 const PACKET_VIDEO_H264 = 0x04;
 const PACKET_VOICE_PCM = 0x05;
+const PACKET_VOICE_OPUS = 0x06;
+const PACKET_AUDIO_OPUS = 0x07;
 
 export interface ViewerCallbacks {
   onStatus: (
@@ -40,6 +44,10 @@ export interface ViewerCallbacks {
   onFileStatus: (ok: boolean, message: string) => void;
   onVoiceCallControl?: (action: string) => void;
   onChatMessage?: (msg: { sender: string; text: string; timestamp: number }) => void;
+  onPrivacyScreenState?: (enabled: boolean) => void;
+  onBackstageExecResult?: (res: BackstageExecResult) => void;
+  onBackstageSysInfo?: (info: BackstageSysInfo) => void;
+  onBackstageActionResult?: (ok: boolean, message: string) => void;
 }
 
 interface PendingDownload {
@@ -105,6 +113,17 @@ export class RemoteViewerClient {
   private nextVoiceTime = 0;
   private lastVoicePlaybackMs = 0;
   private voiceActive = false;
+
+  // WebCodecs Opus audio/voice codecs (~10x lower bandwidth than raw PCM)
+  private sysOpusDecoder: AudioDecoder | null = null;
+  private sysOpusCfg = "";
+  private sysOpusTsUs = 0;
+  private voiceOpusDecoder: AudioDecoder | null = null;
+  private voiceOpusCfg = "";
+  private voiceOpusTsUs = 0;
+  private voiceOpusEncoder: AudioEncoder | null = null;
+  private voiceOpusEncFailed = false;
+  private voiceOpusEncTsUs = 0;
 
   constructor(private readonly cb: ViewerCallbacks) {}
 
@@ -484,6 +503,7 @@ export class RemoteViewerClient {
   }
 
   private closeP2p() {
+    this.closeOpusCodecs();
     const wasP2p = this.p2pMediaReady || this.p2pControlReady;
     this.p2pControlReady = false;
     this.p2pMediaReady = false;
@@ -817,12 +837,243 @@ export class RemoteViewerClient {
         this.awaitingKeyframe = true;
         this.requestKeyframe();
       }
+    } else if (packetType === PACKET_AUDIO_OPUS) {
+      if (this.audioMuted || this.voiceActive || plain.length <= 7) return;
+      this.decodeSystemOpus(plain.subarray(1));
     } else if (packetType === PACKET_AUDIO_PCM16) {
       if (this.audioMuted || this.voiceActive || plain.length <= 7) return;
       this.playAudioPacket(plain.subarray(1));
+    } else if (packetType === PACKET_VOICE_OPUS) {
+      if (plain.length <= 6) return;
+      this.decodeVoiceOpus(plain.subarray(1));
     } else if (packetType === PACKET_VOICE_PCM) {
       if (plain.length <= 6) return;
       this.playVoicePacket(plain.subarray(1));
+    }
+  }
+
+  private closeOpusCodecs() {
+    for (const dec of [this.sysOpusDecoder, this.voiceOpusDecoder]) {
+      if (dec) {
+        try {
+          if (dec.state !== "closed") dec.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.sysOpusDecoder = null;
+    this.sysOpusCfg = "";
+    this.voiceOpusDecoder = null;
+    this.voiceOpusCfg = "";
+    if (this.voiceOpusEncoder) {
+      try {
+        if (this.voiceOpusEncoder.state !== "closed") this.voiceOpusEncoder.close();
+      } catch {
+        // ignore
+      }
+      this.voiceOpusEncoder = null;
+    }
+  }
+
+  private decodeSystemOpus(payload: Uint8Array) {
+    if (typeof AudioDecoder === "undefined") return;
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const sampleRate = view.getUint32(0, false);
+    const channels = Math.max(1, Math.min(2, view.getUint16(4, false)));
+    const opusBytes = payload.subarray(6);
+    const cfgKey = `${sampleRate}:${channels}`;
+
+    if (!this.sysOpusDecoder || this.sysOpusDecoder.state === "closed" || this.sysOpusCfg !== cfgKey) {
+      try {
+        if (this.sysOpusDecoder && this.sysOpusDecoder.state !== "closed") {
+          this.sysOpusDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.sysOpusCfg = cfgKey;
+      try {
+        this.sysOpusDecoder = new AudioDecoder({
+          output: (audioData) => {
+            this.playDecodedAudioData(audioData, false);
+          },
+          error: () => {
+            this.sysOpusDecoder = null;
+          },
+        });
+        this.sysOpusDecoder.configure({
+          codec: "opus",
+          sampleRate,
+          numberOfChannels: channels,
+        });
+      } catch {
+        this.sysOpusDecoder = null;
+        return;
+      }
+    }
+
+    if (this.sysOpusDecoder && this.sysOpusDecoder.state === "configured") {
+      try {
+        const chunk = new EncodedAudioChunk({
+          type: "key",
+          timestamp: this.sysOpusTsUs,
+          data: opusBytes,
+        });
+        this.sysOpusTsUs += 20_000;
+        this.sysOpusDecoder.decode(chunk);
+      } catch {
+        // ignore transient corrupt packet
+      }
+    }
+  }
+
+  private decodeVoiceOpus(payload: Uint8Array) {
+    if (typeof AudioDecoder === "undefined") return;
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const sampleRate = view.getUint32(0, false);
+    const channels = Math.max(1, Math.min(2, view.getUint8(4)));
+    const opusBytes = payload.subarray(5);
+    const cfgKey = `${sampleRate}:${channels}`;
+
+    if (!this.voiceOpusDecoder || this.voiceOpusDecoder.state === "closed" || this.voiceOpusCfg !== cfgKey) {
+      try {
+        if (this.voiceOpusDecoder && this.voiceOpusDecoder.state !== "closed") {
+          this.voiceOpusDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.voiceOpusCfg = cfgKey;
+      try {
+        this.voiceOpusDecoder = new AudioDecoder({
+          output: (audioData) => {
+            this.playDecodedAudioData(audioData, true);
+          },
+          error: () => {
+            this.voiceOpusDecoder = null;
+          },
+        });
+        this.voiceOpusDecoder.configure({
+          codec: "opus",
+          sampleRate,
+          numberOfChannels: channels,
+        });
+      } catch {
+        this.voiceOpusDecoder = null;
+        return;
+      }
+    }
+
+    if (this.voiceOpusDecoder && this.voiceOpusDecoder.state === "configured") {
+      try {
+        const chunk = new EncodedAudioChunk({
+          type: "key",
+          timestamp: this.voiceOpusTsUs,
+          data: opusBytes,
+        });
+        this.voiceOpusTsUs += 40_000;
+        this.voiceOpusDecoder.decode(chunk);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private playDecodedAudioData(audioData: AudioData, isVoice: boolean) {
+    try {
+      const sampleRate = audioData.sampleRate;
+      const channels = Math.max(1, Math.min(2, audioData.numberOfChannels));
+      const frames = audioData.numberOfFrames;
+      if (frames <= 0) return;
+
+      if (isVoice) {
+        if (!this.voiceAudioCtx) {
+          this.voiceAudioCtx = new AudioContext({ sampleRate });
+          this.nextVoiceTime = this.voiceAudioCtx.currentTime + 0.04;
+        }
+        if (this.voiceAudioCtx.state === "suspended") {
+          this.voiceAudioCtx.resume().catch(() => {});
+        }
+        const buf = this.voiceAudioCtx.createBuffer(channels, frames, sampleRate);
+        let peak = 0;
+        const isPlanar = audioData.format?.endsWith("-planar");
+        if (isPlanar) {
+          for (let ch = 0; ch < channels; ch++) {
+            const dst = buf.getChannelData(ch);
+            audioData.copyTo(dst, { planeIndex: ch, format: "f32-planar" });
+            for (let i = 0; i < dst.length; i++) {
+              const a = Math.abs(dst[i]);
+              if (a > peak) peak = a;
+            }
+          }
+        } else {
+          const interleaved = new Float32Array(frames * channels);
+          audioData.copyTo(interleaved, { planeIndex: 0, format: "f32" });
+          for (let ch = 0; ch < channels; ch++) {
+            const dst = buf.getChannelData(ch);
+            for (let i = 0; i < frames; i++) {
+              const v = interleaved[i * channels + ch];
+              if (Math.abs(v) > peak) peak = Math.abs(v);
+              dst[i] = v;
+            }
+          }
+        }
+        if (peak > 0.004) {
+          this.lastVoicePlaybackMs = performance.now();
+        }
+        const src = this.voiceAudioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.voiceAudioCtx.destination);
+        const now = this.voiceAudioCtx.currentTime;
+        if (this.nextVoiceTime < now || this.nextVoiceTime > now + 0.25) {
+          this.nextVoiceTime = now + 0.03;
+        }
+        src.start(this.nextVoiceTime);
+        this.nextVoiceTime += buf.duration;
+      } else {
+        if (this.audioMuted || this.voiceActive) return;
+        if (!this.audioCtx) {
+          this.audioCtx = new AudioContext({ sampleRate });
+          this.audioRecordDest = this.audioCtx.createMediaStreamDestination();
+          this.nextAudioTime = this.audioCtx.currentTime + 0.05;
+        }
+        if (this.audioCtx.state === "suspended") {
+          this.audioCtx.resume().catch(() => {});
+        }
+        const buf = this.audioCtx.createBuffer(channels, frames, sampleRate);
+        const isPlanar = audioData.format?.endsWith("-planar");
+        if (isPlanar) {
+          for (let ch = 0; ch < channels; ch++) {
+            audioData.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
+          }
+        } else {
+          const interleaved = new Float32Array(frames * channels);
+          audioData.copyTo(interleaved, { planeIndex: 0, format: "f32" });
+          for (let ch = 0; ch < channels; ch++) {
+            const dst = buf.getChannelData(ch);
+            for (let i = 0; i < frames; i++) {
+              dst[i] = interleaved[i * channels + ch];
+            }
+          }
+        }
+        const src = this.audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.audioCtx.destination);
+        if (this.audioRecordDest) {
+          src.connect(this.audioRecordDest);
+        }
+        const now = this.audioCtx.currentTime;
+        if (this.nextAudioTime < now || this.nextAudioTime > now + 0.3) {
+          this.nextAudioTime = now + 0.04;
+        }
+        src.start(this.nextAudioTime);
+        this.nextAudioTime += buf.duration;
+      }
+    } catch {
+      // ignore audio decode playback error
+    } finally {
+      audioData.close();
     }
   }
 
@@ -1044,6 +1295,41 @@ export class RemoteViewerClient {
         });
         break;
       }
+
+      case "privacy_screen_state": {
+        this.cb.onPrivacyScreenState?.(Boolean(msg.enabled));
+        break;
+      }
+
+      case "backstage_exec_result": {
+        this.cb.onBackstageExecResult?.({
+          request_id: String(msg.request_id || ""),
+          stdout: String(msg.stdout || ""),
+          stderr: String(msg.stderr || ""),
+          exit_code: Number(msg.exit_code ?? 0),
+        });
+        break;
+      }
+
+      case "backstage_sys_info": {
+        this.cb.onBackstageSysInfo?.({
+          cpu_percent: Number(msg.cpu_percent ?? 0),
+          ram_used_mb: Number(msg.ram_used_mb ?? 0),
+          ram_total_mb: Number(msg.ram_total_mb ?? 0),
+          temp_c: msg.temp_c === null || msg.temp_c === undefined ? null : Number(msg.temp_c),
+          uptime_secs: Number(msg.uptime_secs ?? 0),
+          mac_addresses: Array.isArray(msg.mac_addresses) ? (msg.mac_addresses as string[]) : [],
+          disks: Array.isArray(msg.disks) ? (msg.disks as BackstageSysInfo["disks"]) : [],
+          processes: Array.isArray(msg.processes) ? (msg.processes as BackstageSysInfo["processes"]) : [],
+          services: Array.isArray(msg.services) ? (msg.services as BackstageSysInfo["services"]) : [],
+        });
+        break;
+      }
+
+      case "backstage_action_result": {
+        this.cb.onBackstageActionResult?.(Boolean(msg.ok), String(msg.message || ""));
+        break;
+      }
     }
   }
 
@@ -1119,17 +1405,117 @@ export class RemoteViewerClient {
     if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
     // Anti-echo ducking on viewer side: suppress outgoing mic while remote voice is playing locally (+480ms tail)
     if (performance.now() - this.lastVoicePlaybackMs < 480) return;
+
+    const ch = Math.max(1, Math.min(2, channels));
+    // Prefer WebCodecs Opus encoding (~10x lower bandwidth than raw PCM) when available
+    if (typeof AudioEncoder !== "undefined" && !this.voiceOpusEncFailed) {
+      if (!this.voiceOpusEncoder || this.voiceOpusEncoder.state === "closed") {
+        try {
+          this.voiceOpusEncoder = new AudioEncoder({
+            output: (chunk) => {
+              if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
+              if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
+              const pkt = new Uint8Array(6 + chunk.byteLength);
+              pkt[0] = PACKET_VOICE_OPUS;
+              const v = new DataView(pkt.buffer);
+              v.setUint32(1, sampleRate, false);
+              pkt[5] = ch;
+              chunk.copyTo(pkt.subarray(6));
+              try {
+                this.rtcMediaDc.send(pkt.buffer);
+              } catch {
+                // ignore
+              }
+            },
+            error: () => {
+              this.voiceOpusEncFailed = true;
+              this.voiceOpusEncoder = null;
+            },
+          });
+          this.voiceOpusEncoder.configure({
+            codec: "opus",
+            sampleRate,
+            numberOfChannels: ch,
+            bitrate: 24_000,
+          });
+        } catch {
+          this.voiceOpusEncFailed = true;
+          this.voiceOpusEncoder = null;
+        }
+      }
+
+      if (this.voiceOpusEncoder && this.voiceOpusEncoder.state === "configured") {
+        try {
+          const totalSamples = Math.floor(pcmBytes.byteLength / 2);
+          const frames = Math.floor(totalSamples / ch);
+          if (frames > 0) {
+            const copy = new Uint8Array(frames * ch * 2);
+            copy.set(pcmBytes.subarray(0, frames * ch * 2));
+            const i16 = new Int16Array(copy.buffer);
+            const audioData = new AudioData({
+              format: "s16",
+              sampleRate,
+              numberOfFrames: frames,
+              numberOfChannels: ch,
+              timestamp: this.voiceOpusEncTsUs,
+              data: i16,
+            });
+            this.voiceOpusEncTsUs += Math.round((frames / sampleRate) * 1_000_000);
+            this.voiceOpusEncoder.encode(audioData);
+            audioData.close();
+            return;
+          }
+        } catch {
+          this.voiceOpusEncFailed = true;
+        }
+      }
+    }
+
+    // Fallback: uncompressed PCM16
     const pkt = new Uint8Array(6 + pcmBytes.byteLength);
     pkt[0] = PACKET_VOICE_PCM;
     const view = new DataView(pkt.buffer);
     view.setUint32(1, sampleRate, false);
-    pkt[5] = Math.max(1, Math.min(2, channels));
+    pkt[5] = ch;
     pkt.set(pcmBytes, 6);
     try {
       this.rtcMediaDc.send(pkt.buffer);
     } catch {
       // ignore transient channel error
     }
+  }
+
+  sendSas() {
+    void this.sendEncrypted({ kind: "send_sas" });
+  }
+
+  sendRemoteReboot(safeMode: boolean) {
+    void this.sendEncrypted({ kind: "remote_reboot", safe_mode: safeMode });
+  }
+
+  setPrivacyScreen(enabled: boolean) {
+    void this.sendEncrypted({ kind: "set_privacy_screen", enabled });
+  }
+
+  backstageExec(requestId: string, shell: "powershell" | "cmd", command: string) {
+    void this.sendEncrypted({
+      kind: "backstage_exec",
+      request_id: requestId,
+      shell,
+      command,
+    });
+  }
+
+  requestBackstageSysInfo() {
+    void this.sendEncrypted({ kind: "backstage_sys_info_request" });
+  }
+
+  backstageKillProcess(pid: number) {
+    void this.sendEncrypted({ kind: "backstage_kill_process", pid });
+  }
+
+  backstageServiceAction(name: string, action: "start" | "stop" | "restart") {
+    void this.sendEncrypted({ kind: "backstage_service_action", name, action });
   }
 
   sendMouseMove(x: number, y: number) {

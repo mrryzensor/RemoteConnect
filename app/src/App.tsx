@@ -14,6 +14,7 @@ import {
   MousePointer,
   Play,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -50,6 +51,7 @@ import {
   removeDevice,
   respondIncomingRequest,
   saveDevice,
+  sendWakeOnLan,
   setAutostart,
   setViewerMode,
   updateAccessSettings,
@@ -153,6 +155,7 @@ function MainApp() {
   const [newDevName, setNewDevName] = useState("");
   const [newDevId, setNewDevId] = useState("");
   const [newDevPin, setNewDevPin] = useState("");
+  const [newDevMac, setNewDevMac] = useState("");
 
   const [toast, setToast] = useState<string | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null);
@@ -634,12 +637,14 @@ function MainApp() {
       id: cleanId,
       name: newDevName.trim(),
       pin: newDevPin.trim() || null,
+      mac_address: newDevMac.trim() || null,
     };
     const list = await saveDevice(dev);
     setConfig({ ...config, saved_devices: list });
     setNewDevName("");
     setNewDevId("");
     setNewDevPin("");
+    setNewDevMac("");
     setShowAddDevice(false);
     notify("Dispositivo guardado en tu libreta");
   };
@@ -1333,23 +1338,43 @@ function MainApp() {
                         </div>
 
                         <div className="device-tile-actions">
-                          <button
-                            className="btn btn-primary btn-sm"
-                            style={{ flex: 1 }}
-                            onClick={() => startConnection(dev.id, dev.pin ?? undefined)}
-                          >
-                            <Play size={13} />
-                            Conectar
-                          </button>
+                          {dev.mac_address && statusKnown && !isOnline ? (
+                            <button
+                              className="btn btn-primary btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={async () => {
+                                try {
+                                  await sendWakeOnLan(dev.mac_address!);
+                                  notify(`Paquete Wake-on-LAN enviado a ${dev.name} (${dev.mac_address})`);
+                                } catch (err) {
+                                  notify(err instanceof Error ? err.message : "Error enviando Wake-on-LAN");
+                                }
+                              }}
+                              title={`Despertar ${dev.name} por red local (MAC ${dev.mac_address})`}
+                            >
+                              <Power size={13} />
+                              Encender (WoL)
+                            </button>
+                          ) : (
+                            <button
+                              className="btn btn-primary btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => startConnection(dev.id, dev.pin ?? undefined)}
+                            >
+                              <Play size={13} />
+                              Conectar
+                            </button>
+                          )}
                           <button
                             className="btn btn-secondary btn-sm"
                             onClick={() => {
                               setNewDevName(dev.name);
                               setNewDevId(formatDeviceId(dev.id));
                               setNewDevPin(dev.pin ?? "");
+                              setNewDevMac(dev.mac_address ?? "");
                               setShowAddDevice(true);
                             }}
-                            title="Configurar contraseña o PIN de acceso rápido"
+                            title="Configurar contraseña, PIN o dirección MAC (Wake-on-LAN)"
                           >
                             <KeyRound size={13} />
                           </button>
@@ -1644,6 +1669,15 @@ function MainApp() {
                   placeholder="Contraseña fija o PIN"
                 />
               </div>
+              <div className="field">
+                <label>Dirección MAC para Wake-on-LAN (opcional)</label>
+                <input
+                  type="text"
+                  value={newDevMac}
+                  onChange={(e) => setNewDevMac(e.target.value)}
+                  placeholder="AA:BB:CC:DD:EE:FF"
+                />
+              </div>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
                 <button
                   className="btn btn-secondary"
@@ -1691,6 +1725,19 @@ function MainApp() {
                 name: existing?.name || formatDeviceId(deviceId),
                 pin: rememberedPin,
                 notes: existing?.notes || null,
+                mac_address: existing?.mac_address || null,
+              });
+              setConfig((prev) => (prev ? { ...prev, saved_devices: updatedList } : prev));
+            }}
+            onSaveMac={async (deviceId, mac) => {
+              const existing = config.saved_devices.find((d) => d.id === deviceId);
+              if (existing && existing.mac_address === mac) return;
+              const updatedList = await saveDevice({
+                id: deviceId,
+                name: existing?.name || formatDeviceId(deviceId),
+                pin: existing?.pin ?? null,
+                notes: existing?.notes ?? null,
+                mac_address: mac,
               });
               setConfig((prev) => (prev ? { ...prev, saved_devices: updatedList } : prev));
             }}
@@ -1714,6 +1761,7 @@ function MainApp() {
                 name: resolvedName,
                 pin: effectivePin,
                 notes: existing?.notes ?? null,
+                mac_address: existing?.mac_address ?? null,
               });
               setConfig((prev) =>
                 prev ? { ...prev, saved_devices: updatedList } : prev

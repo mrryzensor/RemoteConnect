@@ -23,11 +23,14 @@ import {
   MousePointer2,
   Phone,
   PhoneOff,
+  Power,
   Send,
+  ShieldAlert,
   Sliders,
   Smartphone,
   Square,
   Sun,
+  Terminal,
   Volume2,
   VolumeX,
   X,
@@ -48,6 +51,7 @@ import {
   DEFAULT_PERMISSIONS,
   DEFAULT_PREFERENCES,
   formatBytes,
+  type BackstageSysInfo,
   type ChatMessageItem,
   type ClipboardFileInfo,
   type DisplayInfo,
@@ -56,6 +60,7 @@ import {
   type UserPreferences,
 } from "../types";
 import { RemoteViewerClient } from "../lib/viewerClient";
+import { BackstageModal, type BackstageTerminalEntry } from "./BackstageModal";
 import { FileTransferModal } from "./FileTransferModal";
 
 interface AndroidRecorderBridge {
@@ -106,6 +111,7 @@ interface Props {
   onToggleTheme: () => void;
   onConnected?: (info: { deviceId: string; hostName: string; pin?: string }) => void;
   onRememberPin?: (deviceId: string, pin: string) => void;
+  onSaveMac?: (deviceId: string, mac: string) => void;
   onExit: (message?: string) => void;
 }
 
@@ -120,6 +126,7 @@ export function RemoteViewer({
   onToggleTheme,
   onConnected,
   onRememberPin,
+  onSaveMac,
   onExit,
 }: Props) {
   const effectivePrefs: UserPreferences = {
@@ -309,6 +316,19 @@ export function RemoteViewer({
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileStatus, setFileStatus] = useState<string | null>(null);
 
+  // Backstage, Privacy Screen & Remote Reboot state
+  const [showBackstage, setShowBackstage] = useState(false);
+  const [backstageSysInfo, setBackstageSysInfo] = useState<BackstageSysInfo | null>(null);
+  const [backstageLoading, setBackstageLoading] = useState(false);
+  const [backstageEntries, setBackstageEntries] = useState<BackstageTerminalEntry[]>([]);
+  const [backstageBanner, setBackstageBanner] = useState<{ ok: boolean; message: string } | null>(null);
+  const [privacyEnabled, setPrivacyEnabled] = useState(false);
+  const [showRebootMenu, setShowRebootMenu] = useState(false);
+  const rebootReconnectingRef = useRef(false);
+  const rebootRetryTimerRef = useRef<number | null>(null);
+  const onSaveMacRef = useRef(onSaveMac);
+  onSaveMacRef.current = onSaveMac;
+
   const flashToast = (msg: string) => {
     setViewerToast(msg);
     window.setTimeout(() => setViewerToast(null), 4000);
@@ -326,10 +346,37 @@ export function RemoteViewer({
 
     const client = new RemoteViewerClient({
       onStatus: (st, detail) => {
+        if (st === "disconnected" && rebootReconnectingRef.current) {
+          setStatus("connecting");
+          setStatusDetail("Reiniciando equipo remoto... reconectando automáticamente a la pantalla de bloqueo...");
+          if (rebootRetryTimerRef.current !== null) {
+            window.clearTimeout(rebootRetryTimerRef.current);
+          }
+          rebootRetryTimerRef.current = window.setTimeout(() => {
+            if (!rebootReconnectingRef.current || !clientRef.current) return;
+            void clientRef.current.connect({
+              serverUrl,
+              targetDeviceId,
+              viewerName,
+              pin: activePinRef.current,
+              authToken,
+            });
+          }, 4000);
+          return;
+        }
         setStatus(st);
         if (detail) setStatusDetail(detail);
       },
       onSessionReady: (info) => {
+        if (rebootReconnectingRef.current) {
+          rebootReconnectingRef.current = false;
+          if (rebootRetryTimerRef.current !== null) {
+            window.clearTimeout(rebootRetryTimerRef.current);
+            rebootRetryTimerRef.current = null;
+          }
+          flashToast("Reconectado automáticamente tras el reinicio");
+        }
+        setPrivacyEnabled(false);
         setHostName(info.hostName);
         setDisplays(info.displays);
         setPermissions(info.permissions);
@@ -480,6 +527,41 @@ export function RemoteViewer({
           setUnreadChat((n) => n + 1);
         }
       },
+      onPrivacyScreenState: (enabled) => {
+        setPrivacyEnabled(enabled);
+        flashToast(
+          enabled
+            ? "Pantalla de privacidad activada (monitor físico oscurecido)"
+            : "Pantalla de privacidad desactivada"
+        );
+      },
+      onBackstageExecResult: (res) => {
+        setBackstageEntries((prev) =>
+          prev.map((entry) =>
+            entry.id === res.request_id
+              ? {
+                  ...entry,
+                  stdout: res.stdout,
+                  stderr: res.stderr,
+                  exitCode: res.exit_code,
+                  running: false,
+                }
+              : entry
+          )
+        );
+      },
+      onBackstageSysInfo: (info) => {
+        setBackstageSysInfo(info);
+        setBackstageLoading(false);
+        if (info.mac_addresses.length > 0) {
+          onSaveMacRef.current?.(targetDeviceId, info.mac_addresses[0]);
+        }
+      },
+      onBackstageActionResult: (ok, message) => {
+        setBackstageBanner({ ok, message });
+        flashToast(message);
+        window.setTimeout(() => setBackstageBanner(null), 5000);
+      },
     });
 
     clientRef.current = client;
@@ -493,6 +575,10 @@ export function RemoteViewer({
 
     return () => {
       window.clearInterval(statsTimer);
+      rebootReconnectingRef.current = false;
+      if (rebootRetryTimerRef.current !== null) {
+        window.clearTimeout(rebootRetryTimerRef.current);
+      }
       if (hideToolbarTimerRef.current !== null) {
         window.clearTimeout(hideToolbarTimerRef.current);
       }
@@ -1773,11 +1859,11 @@ export function RemoteViewer({
         isImmersive && toolbarRevealed ? "toolbar-revealed" : ""
       }`}
     >
-      {isImmersive && !toolbarRevealed && (
+      {isImmersive && !toolbarRevealed && !isTouchDevice && (
         <div
           className="fullscreen-hover-zone"
           onMouseEnter={() => {
-            if (!isTouchDevice) revealToolbar();
+            revealToolbar();
           }}
         >
           <button
@@ -1829,45 +1915,99 @@ export function RemoteViewer({
               {formatRecTime(recordSeconds)}
             </button>
           )}
-          {isTouchDevice && (
-            <>
+        </div>
+      )}
+
+      {isImmersive && !toolbarRevealed && isTouchDevice && (
+        <>
+          <div className="fullscreen-side-dock left">
+            <button
+              type="button"
+              className="fullscreen-handle-pill"
+              onClick={revealToolbar}
+            >
+              <ChevronDown size={12} />
+              Menú
+            </button>
+            {voiceCallActive && (
+              <>
+                <button
+                  type="button"
+                  className={`fullscreen-handle-pill ${voiceMicMuted ? "" : "active"}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleViewerVoiceMic();
+                  }}
+                >
+                  {voiceMicMuted ? <MicOff size={11} /> : <Mic size={11} />}
+                  {formatRecTime(voiceCallSeconds)}
+                </button>
+                <button
+                  type="button"
+                  className="fullscreen-handle-pill active"
+                  style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    endViewerVoiceCall(true);
+                  }}
+                >
+                  <PhoneOff size={11} />
+                  Colgar
+                </button>
+              </>
+            )}
+            {isRecording && (
               <button
                 type="button"
-                className={`fullscreen-handle-pill ${showSpecialKeys ? "active" : ""}`}
+                className="fullscreen-handle-pill active"
+                style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowSpecialKeys((v) => !v);
+                  toggleRecording();
                 }}
               >
-                <Keyboard size={12} />
-                Teclas
+                <Square size={10} fill="currentColor" />
+                {formatRecTime(recordSeconds)}
               </button>
+            )}
+          </div>
+          <div className="fullscreen-side-dock right">
+            <button
+              type="button"
+              className={`fullscreen-handle-pill ${showSpecialKeys ? "active" : ""}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowSpecialKeys((v) => !v);
+              }}
+            >
+              <Keyboard size={12} />
+              Teclas
+            </button>
+            <button
+              type="button"
+              className="fullscreen-handle-pill"
+              onClick={(e) => {
+                e.stopPropagation();
+                mobileInputRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              ⌨ Teclado
+            </button>
+            {getAndroidClipboard() && (
               <button
                 type="button"
                 className="fullscreen-handle-pill"
                 onClick={(e) => {
                   e.stopPropagation();
-                  mobileInputRef.current?.focus({ preventScroll: true });
+                  getAndroidClipboard()?.openGboardImagePaste();
                 }}
               >
-                ⌨ Teclado
+                <ImageIcon size={12} />
+                Imagen
               </button>
-              {getAndroidClipboard() && (
-                <button
-                  type="button"
-                  className="fullscreen-handle-pill"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    getAndroidClipboard()?.openGboardImagePaste();
-                  }}
-                >
-                  <ImageIcon size={12} />
-                  Imagen
-                </button>
-              )}
-            </>
-          )}
-        </div>
+            )}
+          </div>
+        </>
       )}
 
       <div
@@ -2121,6 +2261,90 @@ export function RemoteViewer({
               <FolderOpen size={14} />
               Archivos
             </button>
+          )}
+
+          {!isPortraitRemote && permissions.allow_input && (
+            <>
+              <button
+                className={`btn btn-sm ${showBackstage ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  setShowBackstage(true);
+                  setShowRebootMenu(false);
+                }}
+                title="Modo Backstage: Consola PowerShell/CMD, CPU/RAM/Discos, Procesos y Servicios en segundo plano"
+              >
+                <Terminal size={14} />
+                Backstage
+              </button>
+
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  clientRef.current?.sendSas();
+                  flashToast("Enviando Ctrl+Alt+Supr (SAS)...");
+                }}
+                title="Enviar Ctrl+Alt+Supr nativo de Windows (pantalla de bloqueo / UAC)"
+              >
+                <ShieldAlert size={14} />
+                Ctrl+Alt+Supr
+              </button>
+
+              <button
+                className={`btn btn-sm ${privacyEnabled ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  clientRef.current?.setPrivacyScreen(!privacyEnabled);
+                }}
+                title={
+                  privacyEnabled
+                    ? "Desactivar pantalla de privacidad y devolver monitor/teclado al anfitrión"
+                    : "Pantalla de privacidad: oscurece el monitor físico remoto y bloquea mouse/teclado local"
+                }
+              >
+                {privacyEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
+                Privacidad
+              </button>
+
+              <div className="reboot-menu-wrap">
+                <button
+                  className={`btn btn-sm ${showRebootMenu ? "btn-primary" : "btn-secondary"}`}
+                  onClick={() => setShowRebootMenu((v) => !v)}
+                  title="Reiniciar equipo remoto y reconectar automáticamente"
+                >
+                  <Power size={14} />
+                  Reiniciar
+                </button>
+                {showRebootMenu && (
+                  <div className="reboot-dropdown">
+                    <button
+                      type="button"
+                      className="reboot-dropdown-item"
+                      onClick={() => {
+                        setShowRebootMenu(false);
+                        rebootReconnectingRef.current = true;
+                        clientRef.current?.sendRemoteReboot(false);
+                        flashToast("Reiniciando equipo remoto... reconectará automáticamente.");
+                      }}
+                    >
+                      <Power size={13} />
+                      <span>Reinicio normal + reconectar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="reboot-dropdown-item"
+                      onClick={() => {
+                        setShowRebootMenu(false);
+                        rebootReconnectingRef.current = true;
+                        clientRef.current?.sendRemoteReboot(true);
+                        flashToast("Reiniciando en Modo Seguro con red... reconectará automáticamente.");
+                      }}
+                    >
+                      <ShieldAlert size={13} />
+                      <span>Modo Seguro (con red) + reconectar</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           <button
@@ -2793,6 +3017,47 @@ export function RemoteViewer({
             </button>
           </form>
         </div>
+      )}
+
+      {showBackstage && (
+        <BackstageModal
+          hostName={hostName}
+          sysInfo={backstageSysInfo}
+          sysInfoLoading={backstageLoading}
+          terminalEntries={backstageEntries}
+          actionBanner={backstageBanner}
+          onExec={(shell, command) => {
+            const reqId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            setBackstageEntries((prev) => [
+              ...prev.slice(-49),
+              { id: reqId, shell, command, running: true },
+            ]);
+            clientRef.current?.backstageExec(reqId, shell, command);
+          }}
+          onRefreshSysInfo={() => {
+            setBackstageLoading(true);
+            clientRef.current?.requestBackstageSysInfo();
+          }}
+          onKillProcess={(pid) => {
+            clientRef.current?.backstageKillProcess(pid);
+            window.setTimeout(() => {
+              setBackstageLoading(true);
+              clientRef.current?.requestBackstageSysInfo();
+            }, 900);
+          }}
+          onServiceAction={(name, action) => {
+            clientRef.current?.backstageServiceAction(name, action);
+            window.setTimeout(() => {
+              setBackstageLoading(true);
+              clientRef.current?.requestBackstageSysInfo();
+            }, 1200);
+          }}
+          onSaveMacForWol={(mac) => {
+            onSaveMacRef.current?.(targetDeviceId, mac);
+            flashToast(`MAC ${mac} guardada para Wake-on-LAN`);
+          }}
+          onClose={() => setShowBackstage(false)}
+        />
       )}
 
       {showFiles && (

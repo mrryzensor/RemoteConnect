@@ -1,11 +1,15 @@
 pub mod audio;
+pub mod backstage;
 pub mod capture;
 pub mod clipboard;
+#[cfg(target_os = "windows")]
+mod win_dxgi;
 #[cfg(target_os = "windows")]
 mod win_gdi;
 pub mod files;
 pub mod input;
 pub mod p2p;
+pub mod privacy;
 pub mod viewer;
 pub mod voice;
 
@@ -35,7 +39,11 @@ use crate::clipboard::{
 use crate::files::{list_directory, prepare_file_download, UploadManager};
 use crate::input::InputController;
 use crate::p2p::P2pManager;
-use crate::voice::{encode_voice_packet, spawn_mic_capture, VoicePlayer, PACKET_VOICE_PCM};
+use crate::privacy::PrivacyScreenController;
+use crate::voice::{
+    encode_voice_packet, spawn_mic_capture, OpusSystemAudioEncoder, OpusVoiceDecoder,
+    OpusVoiceEncoder, VoicePlayer, PACKET_VOICE_OPUS, PACKET_VOICE_PCM,
+};
 
 pub const PACKET_AUDIO_PCM16: u8 = 0x02;
 pub const PACKET_VIDEO_H264: u8 = 0x04;
@@ -341,10 +349,17 @@ struct RunningSession {
     permissions: SessionPermissions,
     settings: Arc<StreamSettings>,
     p2p: Arc<P2pManager>,
+    privacy: PrivacyScreenController,
     upload_mgr: Arc<Mutex<UploadManager>>,
     last_clipboard_text: Arc<Mutex<String>>,
     last_clipboard_files: Arc<Mutex<Vec<String>>>,
     stop_tx: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for RunningSession {
+    fn drop(&mut self) {
+        self.privacy.disable_now();
+    }
 }
 
 /// Start the RemoteConnect host agent in a background Tokio task.
@@ -873,6 +888,7 @@ fn start_session(
         let p2p_tx = p2p_in_tx.clone();
         let settings_kf = settings.clone();
         let settings_voice = settings.clone();
+        let voice_opus_dec: Arc<Mutex<Option<OpusVoiceDecoder>>> = Arc::new(Mutex::new(None));
         P2pManager::spawn(
             session_id.clone(),
             e2e.clone(),
@@ -885,7 +901,28 @@ fn start_session(
                 settings_kf.wake_capture();
             },
             move |raw| {
-                if raw.len() > 6 && raw[0] == PACKET_VOICE_PCM {
+                if raw.len() > 6 && raw[0] == PACKET_VOICE_OPUS {
+                    let sr = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]);
+                    let ch = raw[5];
+                    if let Ok(mut dec_guard) = voice_opus_dec.lock() {
+                        let need_new = dec_guard
+                            .as_ref()
+                            .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                            .unwrap_or(true);
+                        if need_new {
+                            *dec_guard = OpusVoiceDecoder::new(sr, ch);
+                        }
+                        if let Some(dec) = dec_guard.as_mut() {
+                            if let Some(pcm) = dec.decode_to_pcm16_le(&raw[6..]) {
+                                if let Ok(guard) = settings_voice.voice_player.lock() {
+                                    if let Some(player) = guard.as_ref() {
+                                        player.push_pcm(dec.sample_rate(), dec.channels(), &pcm);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if raw.len() > 6 && raw[0] == PACKET_VOICE_PCM {
                     let sr = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]);
                     let ch = raw[5];
                     if let Ok(guard) = settings_voice.voice_player.lock() {
@@ -913,6 +950,8 @@ fn start_session(
         let mut audio_rx = spawn_audio_capture(active.clone());
 
         tokio::spawn(async move {
+            let mut opus_enc: Option<OpusSystemAudioEncoder> = None;
+            let mut opus_cfg: (u32, u16) = (0, 0);
             while let Some(chunk) = audio_rx.recv().await {
                 if !active.load(Ordering::Relaxed) {
                     break;
@@ -925,7 +964,7 @@ fn start_session(
                 if !p2p_audio.is_media_ready() {
                     continue;
                 }
-                // Silence gate: skip sending dead-silent PCM (~1.5 Mbps saved when no audio plays)
+                // Silence gate: skip sending dead-silent audio (~1.5 Mbps saved when no audio plays)
                 let has_sound = chunk
                     .pcm_i16_le
                     .chunks_exact(2)
@@ -933,12 +972,22 @@ fn start_session(
                 if !has_sound {
                     continue;
                 }
-                let mut plain = Vec::with_capacity(7 + chunk.pcm_i16_le.len());
-                plain.push(PACKET_AUDIO_PCM16);
-                plain.extend_from_slice(&chunk.sample_rate.to_be_bytes());
-                plain.extend_from_slice(&chunk.channels.to_be_bytes());
-                plain.extend_from_slice(&chunk.pcm_i16_le);
-                let _ = p2p_audio.try_send_media(plain);
+                if opus_cfg != (chunk.sample_rate, chunk.channels) {
+                    opus_cfg = (chunk.sample_rate, chunk.channels);
+                    opus_enc = OpusSystemAudioEncoder::new(chunk.sample_rate, chunk.channels);
+                }
+                if let Some(enc) = opus_enc.as_mut() {
+                    for pkt in enc.push_and_encode(&chunk.pcm_i16_le) {
+                        let _ = p2p_audio.try_send_media(pkt);
+                    }
+                } else {
+                    let mut plain = Vec::with_capacity(7 + chunk.pcm_i16_le.len());
+                    plain.push(PACKET_AUDIO_PCM16);
+                    plain.extend_from_slice(&chunk.sample_rate.to_be_bytes());
+                    plain.extend_from_slice(&chunk.channels.to_be_bytes());
+                    plain.extend_from_slice(&chunk.pcm_i16_le);
+                    let _ = p2p_audio.try_send_media(plain);
+                }
             }
         });
     }
@@ -1087,6 +1136,7 @@ fn start_session(
             permissions,
             settings,
             p2p,
+            privacy: PrivacyScreenController::new(),
             upload_mgr: Arc::new(Mutex::new(UploadManager::default())),
             last_clipboard_text,
             last_clipboard_files,
@@ -1118,6 +1168,7 @@ fn activate_host_voice(sess: &RunningSession) {
         Some(last_playback_ms),
     );
     tokio::spawn(async move {
+        let mut opus_enc = OpusVoiceEncoder::new();
         while let Some(chunk) = mic_rx.recv().await {
             if !voice_active.load(Ordering::Relaxed) {
                 break;
@@ -1125,7 +1176,12 @@ fn activate_host_voice(sess: &RunningSession) {
             if !p2p.is_media_ready() {
                 continue;
             }
-            let pkt = encode_voice_packet(chunk.sample_rate, chunk.channels, &chunk.pcm_i16_le);
+            let pkt = opus_enc
+                .as_mut()
+                .and_then(|enc| enc.encode_packet(&chunk.pcm_i16_le))
+                .unwrap_or_else(|| {
+                    encode_voice_packet(chunk.sample_rate, chunk.channels, &chunk.pcm_i16_le)
+                });
             let _ = p2p.try_send_media(pkt);
         }
     });
@@ -1398,6 +1454,126 @@ fn handle_session_message(
                 sender,
                 text,
                 timestamp,
+            });
+        }
+
+        SessionMessage::SendSas => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let (ok, message) = crate::backstage::send_windows_sas();
+                let resp = SessionMessage::BackstageActionResult { ok, message };
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
+            });
+        }
+
+        SessionMessage::RemoteReboot { safe_mode } => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            sess.privacy.disable_now();
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let (ok, message) = crate::backstage::trigger_remote_reboot(safe_mode);
+                let resp = SessionMessage::BackstageActionResult { ok, message };
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
+            });
+        }
+
+        SessionMessage::SetPrivacyScreen { enabled } => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            let actual = sess.privacy.set_enabled(enabled);
+            let resp = SessionMessage::PrivacyScreenState { enabled: actual };
+            if !sess.p2p.send_control_if_ready(&resp) {
+                send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &resp);
+            }
+        }
+
+        SessionMessage::BackstageExec {
+            request_id,
+            shell,
+            command,
+        } => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let (stdout, stderr, exit_code) =
+                    crate::backstage::exec_hidden_shell(&shell, &command);
+                let resp = SessionMessage::BackstageExecResult {
+                    request_id,
+                    stdout,
+                    stderr,
+                    exit_code,
+                };
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
+            });
+        }
+
+        SessionMessage::BackstageSysInfoRequest => {
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let resp = crate::backstage::collect_sys_info();
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
+            });
+        }
+
+        SessionMessage::BackstageKillProcess { pid } => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let (ok, message) = crate::backstage::kill_process(pid);
+                let resp = SessionMessage::BackstageActionResult { ok, message };
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
+            });
+        }
+
+        SessionMessage::BackstageServiceAction { name, action } => {
+            if !sess.permissions.allow_input {
+                return;
+            }
+            let sid = session_id.to_string();
+            let e2e = sess.e2e.clone();
+            let out_tx = out_tx.clone();
+            let p2p = sess.p2p.clone();
+            tokio::task::spawn_blocking(move || {
+                let (ok, message) = crate::backstage::service_action(&name, &action);
+                let resp = SessionMessage::BackstageActionResult { ok, message };
+                if !p2p.send_control_if_ready(&resp) {
+                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
+                }
             });
         }
 

@@ -7,6 +7,8 @@ use tracing::{info, warn};
 use xcap::Monitor;
 
 #[cfg(target_os = "windows")]
+use crate::win_dxgi::{DxgiCaptureResult, WinDxgiCapturer};
+#[cfg(target_os = "windows")]
 use crate::win_gdi::WinGdiCapturer;
 
 /// List all available physical monitors.
@@ -262,6 +264,10 @@ pub enum CaptureOutcome {
 /// Windows without remote cursor, with automatic `xcap` fallback) + OpenH264 encoder.
 pub struct H264ScreenCapturer {
     #[cfg(target_os = "windows")]
+    win_dxgi: Option<WinDxgiCapturer>,
+    #[cfg(target_os = "windows")]
+    dxgi_retry_at: std::time::Instant,
+    #[cfg(target_os = "windows")]
     win_gdi: Option<WinGdiCapturer>,
     monitor: Option<Monitor>,
     cached_display_idx: usize,
@@ -279,9 +285,24 @@ pub struct H264ScreenCapturer {
 impl H264ScreenCapturer {
     pub fn new(display_index: usize) -> Self {
         #[cfg(target_os = "windows")]
+        let win_dxgi = match WinDxgiCapturer::new(display_index) {
+            Ok(cap) => {
+                info!(
+                    "DXGI Desktop Duplication GPU capturer initialized for display {} ({}x{})",
+                    display_index, cap.width, cap.height
+                );
+                Some(cap)
+            }
+            Err(e) => {
+                warn!("DXGI Desktop Duplication unavailable (falling back to GDI): {}", e);
+                None
+            }
+        };
+
+        #[cfg(target_os = "windows")]
         let win_gdi = match WinGdiCapturer::new(display_index) {
             Ok(cap) => {
-                info!("Zero-alloc GDI DIB capturer initialized for display {}", display_index);
+                info!("Zero-alloc GDI DIB capturer ready for display {}", display_index);
                 Some(cap)
             }
             Err(e) => {
@@ -294,6 +315,10 @@ impl H264ScreenCapturer {
             .ok()
             .and_then(|ms| ms.into_iter().nth(display_index));
         Self {
+            #[cfg(target_os = "windows")]
+            win_dxgi,
+            #[cfg(target_os = "windows")]
+            dxgi_retry_at: std::time::Instant::now() + std::time::Duration::from_secs(3),
             #[cfg(target_os = "windows")]
             win_gdi,
             monitor,
@@ -431,9 +456,66 @@ impl H264ScreenCapturer {
         #[cfg(target_os = "windows")]
         {
             if self.cached_display_idx != display_index {
+                self.win_dxgi = WinDxgiCapturer::new(display_index).ok();
                 self.win_gdi = WinGdiCapturer::new(display_index).ok();
                 self.cached_display_idx = display_index;
                 self.prev_hash = 0;
+            }
+
+            // Periodically re-acquire DXGI Desktop Duplication after leaving UAC / Lock Screen
+            if self.win_dxgi.is_none() && std::time::Instant::now() >= self.dxgi_retry_at {
+                self.dxgi_retry_at = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                if let Ok(cap) = WinDxgiCapturer::new(display_index) {
+                    info!("Re-acquired DXGI Desktop Duplication GPU capturer");
+                    self.win_dxgi = Some(cap);
+                }
+            }
+
+            // Primary GPU path: DXGI Desktop Duplication (event-driven, ~0% idle CPU, <3ms capture)
+            if !show_cursor {
+                if let Some(mut dxgi) = self.win_dxgi.take() {
+                    let wait_ms = if force_keyframe { 1 } else { 14 };
+                    let src_w = dxgi.width as usize;
+                    let src_h = dxgi.height as usize;
+                    match dxgi.capture_bgra(wait_ms) {
+                        Ok(DxgiCaptureResult::Frame(bgra)) => {
+                            self.idle_frames_skipped = 0;
+                            let dst_w = (((src_w as f32) * clamped_scale).round() as u32).max(320) & !1;
+                            let dst_h = (((src_h as f32) * clamped_scale).round() as u32).max(180) & !1;
+                            self.yuv_buf.resize(dst_w as usize, dst_h as usize);
+                            self.yuv_buf.fill_from_bgra(bgra, src_w, src_h);
+                            self.win_dxgi = Some(dxgi);
+
+                            return match self.encode_current_yuv(
+                                dst_w,
+                                dst_h,
+                                bitrate_kbps,
+                                fps,
+                                force_keyframe,
+                            )? {
+                                Some(encoded) => Ok(CaptureOutcome::Encoded(encoded)),
+                                None => Ok(CaptureOutcome::Unchanged { waited_event: true }),
+                            };
+                        }
+                        Ok(DxgiCaptureResult::Timeout) => {
+                            self.win_dxgi = Some(dxgi);
+                            if !force_keyframe {
+                                return Ok(CaptureOutcome::Unchanged { waited_event: true });
+                            }
+                            // Force keyframe requested while screen static: fall through to GDI for 1 frame
+                        }
+                        Err(e) => {
+                            warn!("DXGI Desktop Duplication lost ({}), falling back to GDI", e);
+                            self.dxgi_retry_at =
+                                std::time::Instant::now() + std::time::Duration::from_secs(3);
+                            // Drop broken DXGI and fall through to WinGdiCapturer
+                        }
+                    }
+                }
+            }
+
+            if self.win_gdi.is_none() {
+                self.win_gdi = WinGdiCapturer::new(display_index).ok();
             }
 
             if let Some(mut gdi) = self.win_gdi.take() {

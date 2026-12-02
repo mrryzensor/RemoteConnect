@@ -37,6 +37,8 @@ pub struct SavedDevice {
     pub name: String,
     pub pin: Option<String>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub mac_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1894,6 +1896,46 @@ fn remove_device(state: State<'_, DesktopState>, device_id: String) -> Vec<Saved
     cfg.saved_devices.clone()
 }
 
+/// Broadcast a Wake-on-LAN (WoL) UDP Magic Packet (`FF*6 + MAC*16`) on the local LAN
+/// (ports 9 and 7) to wake up a sleeping or powered-off PC.
+#[tauri::command]
+fn send_wake_on_lan(mac: String) -> Result<(), String> {
+    let hex_clean: String = mac
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    if hex_clean.len() != 12 {
+        return Err("Dirección MAC inválida (usa formato AA:BB:CC:DD:EE:FF)".into());
+    }
+    let mut mac_bytes = [0u8; 6];
+    for i in 0..6 {
+        mac_bytes[i] = u8::from_str_radix(&hex_clean[i * 2..i * 2 + 2], 16)
+            .map_err(|_| "Dirección MAC inválida".to_string())?;
+    }
+    let mut packet = Vec::with_capacity(102);
+    packet.extend_from_slice(&[0xFFu8; 6]);
+    for _ in 0..16 {
+        packet.extend_from_slice(&mac_bytes);
+    }
+
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0")
+        .map_err(|e| format!("Error abriendo socket UDP: {}", e))?;
+    socket
+        .set_broadcast(true)
+        .map_err(|e| format!("Error habilitando broadcast UDP: {}", e))?;
+    let mut sent = false;
+    for addr in ["255.255.255.255:9", "255.255.255.255:7"] {
+        if socket.send_to(&packet, addr).is_ok() {
+            sent = true;
+        }
+    }
+    if sent {
+        Ok(())
+    } else {
+        Err("No se pudo enviar el paquete Wake-on-LAN en la red local".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2412,6 +2454,7 @@ pub fn run() {
             disconnect_host_session,
             save_device,
             remove_device,
+            send_wake_on_lan,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RemoteConnect application");

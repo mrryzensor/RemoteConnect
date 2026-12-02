@@ -32,7 +32,10 @@ use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
-use crate::voice::{encode_voice_packet, spawn_mic_capture, VoicePlayer, PACKET_VOICE_PCM};
+use crate::voice::{
+    encode_voice_packet, spawn_mic_capture, OpusVoiceDecoder, OpusVoiceEncoder, VoicePlayer,
+    PACKET_AUDIO_OPUS, PACKET_VOICE_OPUS, PACKET_VOICE_PCM,
+};
 use crate::{PACKET_AUDIO_PCM16, PACKET_VIDEO_H264};
 
 pub struct DecodedRgbaFrame {
@@ -492,12 +495,22 @@ async fn run_viewer_session(
                             let mdc_slot = media_dc_slot.clone();
                             let mut mic_rx = spawn_mic_capture(va.clone(), vm, Some(duck));
                             tokio::spawn(async move {
+                                let mut opus_enc = OpusVoiceEncoder::new();
                                 while let Some(chunk) = mic_rx.recv().await {
                                     if !va.load(Ordering::Relaxed) {
                                         break;
                                     }
                                     if let Some(dc) = mdc_slot.lock().await.as_ref() {
-                                        let pkt = encode_voice_packet(chunk.sample_rate, chunk.channels, &chunk.pcm_i16_le);
+                                        let pkt = opus_enc
+                                            .as_mut()
+                                            .and_then(|enc| enc.encode_packet(&chunk.pcm_i16_le))
+                                            .unwrap_or_else(|| {
+                                                encode_voice_packet(
+                                                    chunk.sample_rate,
+                                                    chunk.channels,
+                                                    &chunk.pcm_i16_le,
+                                                )
+                                            });
                                         let _ = dc.send(&Bytes::from(pkt)).await;
                                     }
                                 }
@@ -788,6 +801,10 @@ async fn run_viewer_session(
                                     let v_player = voice_player.clone();
                                     let amuted = audio_muted.clone();
                                     let vactive = voice_active.clone();
+                                    let sys_opus_dec: Arc<Mutex<Option<OpusVoiceDecoder>>> =
+                                        Arc::new(Mutex::new(None));
+                                    let voice_opus_dec: Arc<Mutex<Option<OpusVoiceDecoder>>> =
+                                        Arc::new(Mutex::new(None));
 
                                     media_dc.on_message(Box::new(move |msg: DataChannelMessage| {
                                         if !msg.is_string && msg.data.len() > 6 {
@@ -841,11 +858,49 @@ async fn run_viewer_session(
                                                             let _ = kf_tx_c.send(());
                                                         }
                                                     }
+                                                    Some(PACKET_AUDIO_OPUS) if pkt.len() > 7 => {
+                                                        if !amuted.load(Ordering::Relaxed) && !vactive.load(Ordering::Relaxed) {
+                                                            let sr = u32::from_be_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
+                                                            let ch = u16::from_be_bytes([pkt[5], pkt[6]]) as u8;
+                                                            if let Ok(mut g) = sys_opus_dec.lock() {
+                                                                let need_new = g
+                                                                    .as_ref()
+                                                                    .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                                                                    .unwrap_or(true);
+                                                                if need_new {
+                                                                    *g = OpusVoiceDecoder::new(sr, ch);
+                                                                }
+                                                                if let Some(dec) = g.as_mut() {
+                                                                    if let Some(pcm) = dec.decode_to_pcm16_le(&pkt[7..]) {
+                                                                        sys_player.push_pcm(dec.sample_rate(), dec.channels(), &pcm);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     Some(PACKET_AUDIO_PCM16) if pkt.len() > 7 => {
                                                         if !amuted.load(Ordering::Relaxed) && !vactive.load(Ordering::Relaxed) {
                                                             let sr = u32::from_be_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
                                                             let ch = u16::from_be_bytes([pkt[5], pkt[6]]) as u8;
                                                             sys_player.push_pcm(sr, ch, &pkt[7..]);
+                                                        }
+                                                    }
+                                                    Some(PACKET_VOICE_OPUS) if pkt.len() > 6 => {
+                                                        let sr = u32::from_be_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
+                                                        let ch = pkt[5];
+                                                        if let Ok(mut g) = voice_opus_dec.lock() {
+                                                            let need_new = g
+                                                                .as_ref()
+                                                                .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                                                                .unwrap_or(true);
+                                                            if need_new {
+                                                                *g = OpusVoiceDecoder::new(sr, ch);
+                                                            }
+                                                            if let Some(dec) = g.as_mut() {
+                                                                if let Some(pcm) = dec.decode_to_pcm16_le(&pkt[6..]) {
+                                                                    v_player.push_pcm(dec.sample_rate(), dec.channels(), &pcm);
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     Some(PACKET_VOICE_PCM) if pkt.len() > 6 => {

@@ -261,6 +261,80 @@ pub enum SessionMessage {
         text: String,
         timestamp: u64,
     },
+
+    /// Send Windows Secure Attention Sequence (Ctrl+Alt+Del) via `sas.dll` (requires LocalSystem service).
+    SendSas,
+
+    /// Trigger remote OS reboot (normal or Safe Mode with Networking) with auto-reconnect.
+    RemoteReboot { safe_mode: bool },
+
+    /// Toggle physical Privacy Screen (blackout host monitor + block physical host input).
+    SetPrivacyScreen { enabled: bool },
+
+    /// Host notifies Viewer of current Privacy Screen state.
+    PrivacyScreenState { enabled: bool },
+
+    /// Backstage: execute hidden PowerShell/CMD command on Host without interrupting user's screen.
+    BackstageExec {
+        request_id: String,
+        /// "powershell" | "cmd"
+        shell: String,
+        command: String,
+    },
+
+    /// Backstage: command stdout/stderr/exit_code response.
+    BackstageExecResult {
+        request_id: String,
+        stdout: String,
+        stderr: String,
+        exit_code: i32,
+    },
+
+    /// Backstage: request live CPU, RAM, disks, temperature, MAC addresses, processes & services.
+    BackstageSysInfoRequest,
+
+    /// Backstage: live host telemetry, processes, services & network MACs (for WoL).
+    BackstageSysInfo {
+        cpu_percent: f32,
+        ram_used_mb: u64,
+        ram_total_mb: u64,
+        temp_c: Option<f32>,
+        uptime_secs: u64,
+        mac_addresses: Vec<String>,
+        disks: Vec<DiskStat>,
+        processes: Vec<ProcessStat>,
+        services: Vec<ServiceStat>,
+    },
+
+    /// Backstage: terminate a process by PID.
+    BackstageKillProcess { pid: u32 },
+
+    /// Backstage: start, stop, or restart a Windows service.
+    BackstageServiceAction { name: String, action: String },
+
+    /// Backstage: generic action acknowledgement.
+    BackstageActionResult { ok: bool, message: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskStat {
+    pub name: String,
+    pub free_gb: f32,
+    pub total_gb: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessStat {
+    pub pid: u32,
+    pub name: String,
+    pub mem_mb: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceStat {
+    pub name: String,
+    pub display_name: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

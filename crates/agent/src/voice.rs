@@ -16,8 +16,16 @@ use tracing::{info, warn};
 /// Target sample rate for P2P voice calls (16 kHz mono i16 LE = 32 KB/s, crisp speech).
 pub const VOICE_SAMPLE_RATE: u32 = 16_000;
 
-/// Binary packet type on the P2P `media` DataChannel for bidirectional voice PCM.
+/// Binary packet type on the P2P `media` DataChannel for bidirectional voice PCM (legacy fallback).
 pub const PACKET_VOICE_PCM: u8 = 0x05;
+
+/// Binary packet type on the P2P `media` DataChannel for Opus-compressed bidirectional voice (~10x smaller).
+/// Format: `[0x06, sample_rate_u32_be, channels_u8, opus_packet_bytes...]`
+pub const PACKET_VOICE_OPUS: u8 = 0x06;
+
+/// Binary packet type on the P2P `media` DataChannel for Opus-compressed remote system audio.
+/// Format: `[0x07, sample_rate_u32_be, channels_u16_be, opus_packet_bytes...]`
+pub const PACKET_AUDIO_OPUS: u8 = 0x07;
 
 /// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
 /// on local speakers (+WASAPI output latency + room reverb tail) so speaker bleed never
@@ -549,7 +557,7 @@ impl VoicePlayer {
     }
 }
 
-/// Build a binary `PACKET_VOICE_PCM` frame: `[0x04, sample_rate_u32_be, channels_u8, pcm_i16_le...]`.
+/// Build a binary `PACKET_VOICE_PCM` frame: `[0x05, sample_rate_u32_be, channels_u8, pcm_i16_le...]`.
 pub fn encode_voice_packet(sample_rate: u32, channels: u8, pcm_i16_le: &[u8]) -> Vec<u8> {
     let mut pkt = Vec::with_capacity(6 + pcm_i16_le.len());
     pkt.push(PACKET_VOICE_PCM);
@@ -557,4 +565,161 @@ pub fn encode_voice_packet(sample_rate: u32, channels: u8, pcm_i16_le: &[u8]) ->
     pkt.push(channels);
     pkt.extend_from_slice(pcm_i16_le);
     pkt
+}
+
+/// Pure-Rust Opus encoder for 16 kHz mono 40ms voice chunks (~24 kbps, ~10x smaller than raw PCM).
+pub struct OpusVoiceEncoder {
+    enc: opus_pure::OpusEncoder,
+    pcm_buf: Vec<i16>,
+    out_buf: Vec<u8>,
+}
+
+impl OpusVoiceEncoder {
+    pub fn new() -> Option<Self> {
+        let mut enc = opus_pure::OpusEncoder::new(
+            VOICE_SAMPLE_RATE as i32,
+            1,
+            opus_pure::Application::Voip,
+        )
+        .ok()?;
+        enc.bitrate_bps = 24_000;
+        Some(Self {
+            enc,
+            pcm_buf: Vec::with_capacity(640),
+            out_buf: vec![0u8; 512],
+        })
+    }
+
+    /// Encode a 40ms (640-sample) 16 kHz mono i16 LE chunk into a `PACKET_VOICE_OPUS` frame.
+    /// Falls back to `None` if frame size doesn't match or encoding fails.
+    pub fn encode_packet(&mut self, pcm_i16_le: &[u8]) -> Option<Vec<u8>> {
+        let samples = pcm_i16_le.len() / 2;
+        // Valid Opus frame sizes at 16 kHz: 160 (10ms), 320 (20ms), 640 (40ms), 960 (60ms)
+        if !matches!(samples, 160 | 320 | 640 | 960) {
+            return None;
+        }
+        self.pcm_buf.clear();
+        for chunk in pcm_i16_le.chunks_exact(2) {
+            self.pcm_buf.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        let n = self
+            .enc
+            .encode_s16(&self.pcm_buf, samples, &mut self.out_buf)
+            .ok()?;
+        let mut pkt = Vec::with_capacity(6 + n);
+        pkt.push(PACKET_VOICE_OPUS);
+        pkt.extend_from_slice(&VOICE_SAMPLE_RATE.to_be_bytes());
+        pkt.push(1u8);
+        pkt.extend_from_slice(&self.out_buf[..n]);
+        Some(pkt)
+    }
+}
+
+/// Pure-Rust Opus decoder for incoming `PACKET_VOICE_OPUS` frames (16 kHz mono).
+pub struct OpusVoiceDecoder {
+    dec: opus_pure::OpusDecoder,
+    sample_rate: u32,
+    channels: u8,
+    pcm_out: Vec<i16>,
+}
+
+impl OpusVoiceDecoder {
+    pub fn new(sample_rate: u32, channels: u8) -> Option<Self> {
+        let sr = match sample_rate {
+            8000 | 12000 | 16000 | 24000 | 48000 => sample_rate,
+            _ => VOICE_SAMPLE_RATE,
+        };
+        let ch = channels.clamp(1, 2);
+        let dec = opus_pure::OpusDecoder::new(sr as i32, ch as usize).ok()?;
+        let max_samples_per_ch = (sr as usize * 60) / 1000;
+        Some(Self {
+            dec,
+            sample_rate: sr,
+            channels: ch,
+            pcm_out: vec![0i16; max_samples_per_ch * ch as usize],
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn channels(&self) -> u8 {
+        self.channels
+    }
+
+    /// Decode an Opus packet into little-endian i16 PCM bytes.
+    pub fn decode_to_pcm16_le(&mut self, opus_bytes: &[u8]) -> Option<Vec<u8>> {
+        let max_per_ch = self.pcm_out.len() / (self.channels as usize);
+        let decoded_per_ch = self
+            .dec
+            .decode_s16(opus_bytes, max_per_ch, &mut self.pcm_out)
+            .ok()?;
+        let total = decoded_per_ch * (self.channels as usize);
+        let mut out = Vec::with_capacity(total * 2);
+        for &s in &self.pcm_out[..total] {
+            out.extend_from_slice(&s.to_le_bytes());
+        }
+        Some(out)
+    }
+}
+
+/// Pure-Rust Opus encoder for 48 kHz stereo system audio (`PACKET_AUDIO_OPUS`, 64 kbps).
+pub struct OpusSystemAudioEncoder {
+    enc: opus_pure::OpusEncoder,
+    sample_rate: u32,
+    channels: usize,
+    frame_samples_per_ch: usize,
+    pending: Vec<i16>,
+    out_buf: Vec<u8>,
+}
+
+impl OpusSystemAudioEncoder {
+    pub fn new(sample_rate: u32, channels: u16) -> Option<Self> {
+        let sr = match sample_rate {
+            48000 | 24000 | 16000 => sample_rate,
+            _ => return None,
+        };
+        let ch = channels as usize;
+        if ch != 1 && ch != 2 {
+            return None;
+        }
+        let mut enc =
+            opus_pure::OpusEncoder::new(sr as i32, ch, opus_pure::Application::Audio).ok()?;
+        enc.bitrate_bps = if ch == 2 { 64_000 } else { 36_000 };
+        let frame_samples_per_ch = (sr as usize * 20) / 1000; // 20ms frames (960 @ 48kHz)
+        Some(Self {
+            enc,
+            sample_rate: sr,
+            channels: ch,
+            frame_samples_per_ch,
+            pending: Vec::with_capacity(frame_samples_per_ch * ch * 2),
+            out_buf: vec![0u8; 1024],
+        })
+    }
+
+    /// Push interleaved i16 LE PCM and return 0 or more encoded `PACKET_AUDIO_OPUS` packets.
+    pub fn push_and_encode(&mut self, pcm_i16_le: &[u8]) -> Vec<Vec<u8>> {
+        for chunk in pcm_i16_le.chunks_exact(2) {
+            self.pending
+                .push(i16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        let frame_total = self.frame_samples_per_ch * self.channels;
+        let mut packets = Vec::new();
+        while self.pending.len() >= frame_total {
+            let frame: Vec<i16> = self.pending.drain(..frame_total).collect();
+            if let Ok(n) =
+                self.enc
+                    .encode_s16(&frame, self.frame_samples_per_ch, &mut self.out_buf)
+            {
+                let mut pkt = Vec::with_capacity(7 + n);
+                pkt.push(PACKET_AUDIO_OPUS);
+                pkt.extend_from_slice(&self.sample_rate.to_be_bytes());
+                pkt.extend_from_slice(&(self.channels as u16).to_be_bytes());
+                pkt.extend_from_slice(&self.out_buf[..n]);
+                packets.push(pkt);
+            }
+        }
+        packets
+    }
 }

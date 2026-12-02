@@ -34,6 +34,7 @@ arboard = "3.4"
 directories = "6.0"
 hostname = "0.4"
 cpal = "0.15"
+opus-pure = "0.2"
 webrtc = "0.12"
 bytes = "1"
 
@@ -41,7 +42,13 @@ bytes = "1"
 clipboard-win = "5.4"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_StationsAndDesktops",

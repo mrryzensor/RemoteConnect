@@ -160,6 +160,13 @@ export async function removeDevice(deviceId: string): Promise<SavedDevice[]> {
   return cfg.saved_devices;
 }
 
+export async function sendWakeOnLan(mac: string): Promise<void> {
+  if (!isTauriEnv()) {
+    throw new Error("Wake-on-LAN requiere la app de escritorio o Android");
+  }
+  await invoke("send_wake_on_lan", { mac });
+}
+
 export async function onAgentEvent(
   cb: (ev: AgentEvent) => void
 ): Promise<UnlistenFn> {
