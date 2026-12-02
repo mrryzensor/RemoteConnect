@@ -294,6 +294,7 @@ export function RemoteViewer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const autoLandscapeFsRef = useRef(false);
   const [toolbarRevealed, setToolbarRevealed] = useState(false);
+  const [fabOpen, setFabOpen] = useState(false);
   const hideToolbarTimerRef = useRef<number | null>(null);
 
   // Local-only session recording (never sent to or stored on server)
@@ -1925,95 +1926,161 @@ export function RemoteViewer({
       )}
 
       {isImmersive && !toolbarRevealed && isTouchDevice && (
-        <>
-          <div className="fullscreen-side-dock left">
+        <div className={`android-fab-hub ${fabOpen ? "open" : ""}`}>
+          <div className="android-fab-cascade" aria-hidden={!fabOpen}>
             <button
               type="button"
-              className="fullscreen-handle-pill"
-              onClick={revealToolbar}
+              className="android-fab-item"
+              style={{ transitionDelay: fabOpen ? "0ms" : "90ms" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFabOpen(false);
+                revealToolbar();
+              }}
             >
-              <ChevronDown size={12} />
-              Menú
+              <span className="android-fab-label">Menú</span>
+              <span className="android-fab-dot">
+                <Sliders size={15} />
+              </span>
             </button>
-            {voiceCallActive && (
+
+            <button
+              type="button"
+              className={`android-fab-item ${showSpecialKeys ? "active" : ""}`}
+              style={{ transitionDelay: fabOpen ? "30ms" : "65ms" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowSpecialKeys((v) => !v);
+                setFabOpen(false);
+              }}
+            >
+              <span className="android-fab-label">Teclas</span>
+              <span className="android-fab-dot">
+                <Keyboard size={15} />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="android-fab-item"
+              style={{ transitionDelay: fabOpen ? "60ms" : "45ms" }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFabOpen(false);
+                mobileInputRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              <span className="android-fab-label">Teclado</span>
+              <span className="android-fab-dot">⌨</span>
+            </button>
+
+            {getAndroidClipboard() && (
+              <button
+                type="button"
+                className="android-fab-item"
+                style={{ transitionDelay: fabOpen ? "90ms" : "30ms" }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFabOpen(false);
+                  getAndroidClipboard()?.openGboardImagePaste();
+                }}
+              >
+                <span className="android-fab-label">Imagen</span>
+                <span className="android-fab-dot">
+                  <ImageIcon size={15} />
+                </span>
+              </button>
+            )}
+
+            {voiceCallActive ? (
               <>
                 <button
                   type="button"
-                  className={`fullscreen-handle-pill ${voiceMicMuted ? "" : "active"}`}
+                  className={`android-fab-item ${voiceMicMuted ? "" : "active"}`}
+                  style={{ transitionDelay: fabOpen ? "115ms" : "15ms" }}
                   onClick={(e) => {
                     e.stopPropagation();
                     toggleViewerVoiceMic();
                   }}
                 >
-                  {voiceMicMuted ? <MicOff size={11} /> : <Mic size={11} />}
-                  {formatRecTime(voiceCallSeconds)}
+                  <span className="android-fab-label">
+                    {voiceMicMuted ? "Activar mic" : formatRecTime(voiceCallSeconds)}
+                  </span>
+                  <span className="android-fab-dot">
+                    {voiceMicMuted ? <MicOff size={15} /> : <Mic size={15} />}
+                  </span>
                 </button>
                 <button
                   type="button"
-                  className="fullscreen-handle-pill active"
-                  style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
+                  className="android-fab-item danger"
+                  style={{ transitionDelay: fabOpen ? "140ms" : "0ms" }}
                   onClick={(e) => {
                     e.stopPropagation();
+                    setFabOpen(false);
                     endViewerVoiceCall(true);
                   }}
                 >
-                  <PhoneOff size={11} />
-                  Colgar
+                  <span className="android-fab-label">Colgar</span>
+                  <span className="android-fab-dot">
+                    <PhoneOff size={15} />
+                  </span>
                 </button>
               </>
-            )}
-            {isRecording && (
+            ) : (
               <button
                 type="button"
-                className="fullscreen-handle-pill active"
-                style={{ borderColor: "var(--danger)", color: "#fca5a5" }}
+                className="android-fab-item"
+                style={{ transitionDelay: fabOpen ? "115ms" : "15ms" }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggleRecording();
+                  setFabOpen(false);
+                  void beginViewerVoiceCall(true);
                 }}
               >
-                <Square size={10} fill="currentColor" />
-                {formatRecTime(recordSeconds)}
+                <span className="android-fab-label">Llamada Voz</span>
+                <span className="android-fab-dot">
+                  <Phone size={15} />
+                </span>
               </button>
             )}
-          </div>
-          <div className="fullscreen-side-dock right">
+
             <button
               type="button"
-              className={`fullscreen-handle-pill ${showSpecialKeys ? "active" : ""}`}
+              className={`android-fab-item ${isRecording ? "danger" : ""}`}
+              style={{ transitionDelay: fabOpen ? "160ms" : "0ms" }}
               onClick={(e) => {
                 e.stopPropagation();
-                setShowSpecialKeys((v) => !v);
+                setFabOpen(false);
+                toggleRecording();
               }}
             >
-              <Keyboard size={12} />
-              Teclas
+              <span className="android-fab-label">
+                {isRecording ? `Detener ${formatRecTime(recordSeconds)}` : "Grabar"}
+              </span>
+              <span className="android-fab-dot">
+                {isRecording ? (
+                  <Square size={13} fill="currentColor" />
+                ) : (
+                  <Circle size={13} fill="#ef4444" color="#ef4444" />
+                )}
+              </span>
             </button>
-            <button
-              type="button"
-              className="fullscreen-handle-pill"
-              onClick={(e) => {
-                e.stopPropagation();
-                mobileInputRef.current?.focus({ preventScroll: true });
-              }}
-            >
-              ⌨ Teclado
-            </button>
-            {getAndroidClipboard() && (
-              <button
-                type="button"
-                className="fullscreen-handle-pill"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  getAndroidClipboard()?.openGboardImagePaste();
-                }}
-              >
-                <ImageIcon size={12} />
-                Imagen
-              </button>
-            )}
           </div>
-        </>
+
+          <button
+            type="button"
+            className={`android-fab-trigger ${fabOpen ? "open" : ""} ${
+              voiceCallActive || isRecording ? "live" : ""
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setFabOpen((v) => !v);
+            }}
+            aria-label="Abrir menú flotante"
+          >
+            {fabOpen ? <X size={19} /> : <Zap size={19} />}
+          </button>
+        </div>
       )}
 
       <div

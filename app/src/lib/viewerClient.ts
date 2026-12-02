@@ -114,17 +114,13 @@ export class RemoteViewerClient {
   private lastVoicePlaybackMs = 0;
   private voiceActive = false;
 
-  // WebCodecs Opus audio/voice codecs (~10x lower bandwidth than raw PCM)
+  // WebCodecs Opus audio/voice decoders (~10x lower bandwidth than raw PCM)
   private sysOpusDecoder: AudioDecoder | null = null;
   private sysOpusCfg = "";
   private sysOpusTsUs = 0;
   private voiceOpusDecoder: AudioDecoder | null = null;
   private voiceOpusCfg = "";
   private voiceOpusTsUs = 0;
-  private voiceOpusEncoder: AudioEncoder | null = null;
-  private voiceOpusEncState: "idle" | "checking" | "ready" | "unsupported" = "idle";
-  private voiceOpusEncCh = 1;
-  private voiceOpusEncTsUs = 0;
 
   constructor(private readonly cb: ViewerCallbacks) {}
 
@@ -137,6 +133,7 @@ export class RemoteViewerClient {
   }
 
   resumeAudio() {
+    if (this.voiceActive || this.audioMuted) return;
     if (this.audioCtx && this.audioCtx.state === "suspended") {
       this.audioCtx.resume().catch(() => {});
     }
@@ -876,15 +873,6 @@ export class RemoteViewerClient {
     this.sysOpusCfg = "";
     this.voiceOpusDecoder = null;
     this.voiceOpusCfg = "";
-    if (this.voiceOpusEncoder) {
-      try {
-        if (this.voiceOpusEncoder.state !== "closed") this.voiceOpusEncoder.close();
-      } catch {
-        // ignore
-      }
-      this.voiceOpusEncoder = null;
-    }
-    this.voiceOpusEncState = "idle";
   }
 
   private decodeSystemOpus(payload: Uint8Array) {
@@ -1399,7 +1387,7 @@ export class RemoteViewerClient {
         this.audioCtx.resume().catch(() => {});
       }
     }
-    void this.sendEncrypted({ kind: "voice_call_control", action });
+    this.sendAdminCommand({ kind: "voice_call_control", action });
   }
 
   sendChatMessage(sender: string, text: string) {
@@ -1413,116 +1401,14 @@ export class RemoteViewerClient {
     });
   }
 
-  private initVoiceOpusEncoder(channels: number) {
-    if (typeof AudioEncoder === "undefined") {
-      this.voiceOpusEncState = "unsupported";
-      return;
-    }
-    this.voiceOpusEncState = "checking";
-    this.voiceOpusEncCh = channels;
-    const cfg: AudioEncoderConfig = {
-      codec: "opus",
-      sampleRate: 48000,
-      numberOfChannels: channels,
-      bitrate: 24_000,
-    };
-    void AudioEncoder.isConfigSupported(cfg)
-      .then((res) => {
-        if (!res.supported) {
-          this.voiceOpusEncState = "unsupported";
-          return;
-        }
-        try {
-          const enc = new AudioEncoder({
-            output: (chunk) => {
-              if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
-              if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
-              const pkt = new Uint8Array(6 + chunk.byteLength);
-              pkt[0] = PACKET_VOICE_OPUS;
-              const v = new DataView(pkt.buffer);
-              v.setUint32(1, 48000, false);
-              pkt[5] = this.voiceOpusEncCh;
-              chunk.copyTo(pkt.subarray(6));
-              try {
-                this.rtcMediaDc.send(pkt.buffer);
-              } catch {
-                // ignore
-              }
-            },
-            error: () => {
-              this.voiceOpusEncState = "unsupported";
-              this.voiceOpusEncoder = null;
-            },
-          });
-          enc.configure(cfg);
-          this.voiceOpusEncoder = enc;
-          this.voiceOpusEncState = "ready";
-        } catch {
-          this.voiceOpusEncState = "unsupported";
-          this.voiceOpusEncoder = null;
-        }
-      })
-      .catch(() => {
-        this.voiceOpusEncState = "unsupported";
-      });
-  }
-
   sendVoicePcm(sampleRate: number, channels: number, pcmBytes: Uint8Array) {
     if (!this.rtcMediaDc || this.rtcMediaDc.readyState !== "open") return;
     if (this.rtcMediaDc.bufferedAmount > 64 * 1024) return;
-    // Brief anti-echo ducking only when loud remote speech is playing locally
-    if (performance.now() - this.lastVoicePlaybackMs < 240) return;
 
     const ch = Math.max(1, Math.min(2, channels));
-    if (this.voiceOpusEncState === "idle") {
-      this.initVoiceOpusEncoder(ch);
-    }
-
-    if (
-      this.voiceOpusEncState === "ready" &&
-      this.voiceOpusEncoder &&
-      this.voiceOpusEncoder.state === "configured" &&
-      this.voiceOpusEncCh === ch
-    ) {
-      try {
-        const totalSamples = Math.floor(pcmBytes.byteLength / 2);
-        const inFrames = Math.floor(totalSamples / ch);
-        if (inFrames > 0) {
-          // Resample input PCM (e.g. 16 kHz) cleanly to standard 48 kHz Opus rate
-          const outFrames = Math.round((inFrames * 48000) / sampleRate);
-          const inView = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
-          const outI16 = new Int16Array(outFrames * ch);
-          const step = inFrames / outFrames;
-          for (let i = 0; i < outFrames; i++) {
-            const pos = i * step;
-            const i0 = Math.min(inFrames - 1, Math.floor(pos));
-            const i1 = Math.min(inFrames - 1, i0 + 1);
-            const frac = pos - i0;
-            for (let c = 0; c < ch; c++) {
-              const s0 = inView.getInt16((i0 * ch + c) * 2, true);
-              const s1 = inView.getInt16((i1 * ch + c) * 2, true);
-              outI16[i * ch + c] = Math.round(s0 + (s1 - s0) * frac);
-            }
-          }
-          const audioData = new AudioData({
-            format: "s16",
-            sampleRate: 48000,
-            numberOfFrames: outFrames,
-            numberOfChannels: ch,
-            timestamp: this.voiceOpusEncTsUs,
-            data: outI16,
-          });
-          this.voiceOpusEncTsUs += Math.round((outFrames / 48000) * 1_000_000);
-          this.voiceOpusEncoder.encode(audioData);
-          audioData.close();
-          return;
-        }
-      } catch {
-        this.voiceOpusEncState = "unsupported";
-      }
-    }
-
-    // Immediate PCM16 fallback (used while Opus checks support or if unavailable)
+    // Send direct 16 kHz mono PCM16 (only ~32 KB/s when speaking, 0 KB/s when silent)
+    // so viewer voice ALWAYS plays reliably on the remote host's speakers/headphones
+    // without WebCodecs AudioEncoder quirks or viewer-side ducking drops.
     const pkt = new Uint8Array(6 + pcmBytes.byteLength);
     pkt[0] = PACKET_VOICE_PCM;
     const view = new DataView(pkt.buffer);

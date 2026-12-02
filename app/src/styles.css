@@ -2053,56 +2053,125 @@ body.widget-transparent #root {
 
 
 /* ============================================================
-   Android / Touch Fullscreen Side Docks (Left & Right Edges)
+   Android / Touch Fullscreen Futuristic Cascading FAB (Bottom-Right)
    ============================================================ */
-.fullscreen-side-dock {
+.android-fab-hub {
   position: fixed;
-  z-index: 46;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 48;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
   pointer-events: none;
 }
 
-.fullscreen-side-dock > * {
+.android-fab-trigger {
+  pointer-events: auto;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  border: 1.5px solid var(--accent);
+  background: rgba(12, 16, 28, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease;
+}
+
+.android-fab-trigger:active {
+  transform: scale(0.92);
+}
+
+.android-fab-trigger.open {
+  background: var(--accent);
+  color: #ffffff;
+  transform: rotate(90deg);
+}
+
+.android-fab-trigger.live {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25), 0 6px 22px rgba(0, 0, 0, 0.45);
+}
+
+.android-fab-cascade {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.android-fab-hub.open .android-fab-cascade {
   pointer-events: auto;
 }
 
-.fullscreen-side-dock.left {
-  top: max(6px, env(safe-area-inset-top));
-  left: max(8px, env(safe-area-inset-left));
+.android-fab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(14px) scale(0.86);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.fullscreen-side-dock.right {
-  top: max(6px, env(safe-area-inset-top));
-  right: max(8px, env(safe-area-inset-right));
+.android-fab-hub.open .android-fab-item {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
 }
 
-/* In landscape (viewing a PC from Android), dock vertically in the unused left & right black pillarbox edges */
-@media (orientation: landscape) {
-  .fullscreen-side-dock {
-    top: 50%;
-    transform: translateY(-50%);
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
+.android-fab-label {
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(12, 16, 28, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #f8fafc;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
 
-  .fullscreen-side-dock.left {
-    left: max(6px, env(safe-area-inset-left));
-  }
+.android-fab-dot {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
 
-  .fullscreen-side-dock.right {
-    right: max(6px, env(safe-area-inset-right));
-  }
+.android-fab-item.active .android-fab-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
 
-  .fullscreen-side-dock .fullscreen-handle-pill {
-    justify-content: center;
-    padding: 7px 10px;
-    font-size: 11px;
-    border-radius: 10px;
-    white-space: nowrap;
-  }
+.android-fab-item.danger .android-fab-dot {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
 }
 
 /* ============================================================

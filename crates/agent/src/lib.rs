@@ -759,12 +759,20 @@ async fn handle_connection(
                             if let Some(sess) = sessions.get(&session_id) {
                                 if let Ok(plain) = sess.e2e.decrypt_b64(&payload) {
                                     if let Ok(smsg) = serde_json::from_slice::<SessionMessage>(&plain) {
-                                        // Strictly P2P signaling only over WebSocket (zero control/media relay)
+                                        // Accept WebRTC P2P signaling + E2E admin/voice control fallback over WebSocket
                                         if matches!(
                                             smsg,
                                             SessionMessage::RtcOffer { .. }
                                                 | SessionMessage::RtcAnswer { .. }
                                                 | SessionMessage::RtcIceCandidate { .. }
+                                                | SessionMessage::VoiceCallControl { .. }
+                                                | SessionMessage::SendSas
+                                                | SessionMessage::RemoteReboot { .. }
+                                                | SessionMessage::SetPrivacyScreen { .. }
+                                                | SessionMessage::BackstageExec { .. }
+                                                | SessionMessage::BackstageSysInfoRequest
+                                                | SessionMessage::BackstageKillProcess { .. }
+                                                | SessionMessage::BackstageServiceAction { .. }
                                         ) {
                                             handle_session_message(
                                                 &session_id,
