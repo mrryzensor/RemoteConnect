@@ -157,15 +157,23 @@ jobs:
 
       - name: Sign APK with consistent release key
         shell: bash
+        env:
+          ANDROID_RELEASE_KEY_B64: ${{ secrets.ANDROID_RELEASE_KEY_B64 }}
         run: |
+          if [ -z "$ANDROID_RELEASE_KEY_B64" ]; then
+            echo "::error::Falta el secret ANDROID_RELEASE_KEY_B64 en Settings > Secrets and variables > Actions"
+            exit 1
+          fi
           mkdir -p android-assets
           APK_SRC=$(find app/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $APK_SRC"
           APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
           ZIPALIGN="${ANDROID_HOME}/build-tools/34.0.0/zipalign"
+          echo "$ANDROID_RELEASE_KEY_B64" | base64 -d > /tmp/release.pk8
+          trap 'rm -f /tmp/release.pk8 /tmp/aligned.apk' EXIT
           "$ZIPALIGN" -f -p 4 "$APK_SRC" /tmp/aligned.apk
           "$APKSIGNER" sign \
-            --key .github/android-signing/release.pk8 \
+            --key /tmp/release.pk8 \
             --cert .github/android-signing/release.x509.pem \
             --out android-assets/RemoteConnect-Android-arm64.apk /tmp/aligned.apk
           ls -lh android-assets/
