@@ -320,6 +320,7 @@ export function RemoteViewer({
   const [showBackstage, setShowBackstage] = useState(false);
   const [backstageSysInfo, setBackstageSysInfo] = useState<BackstageSysInfo | null>(null);
   const [backstageLoading, setBackstageLoading] = useState(false);
+  const backstageTimeoutRef = useRef<number | null>(null);
   const [backstageEntries, setBackstageEntries] = useState<BackstageTerminalEntry[]>([]);
   const [backstageBanner, setBackstageBanner] = useState<{ ok: boolean; message: string } | null>(null);
   const [privacyEnabled, setPrivacyEnabled] = useState(false);
@@ -551,8 +552,13 @@ export function RemoteViewer({
         );
       },
       onBackstageSysInfo: (info) => {
+        if (backstageTimeoutRef.current !== null) {
+          window.clearTimeout(backstageTimeoutRef.current);
+          backstageTimeoutRef.current = null;
+        }
         setBackstageSysInfo(info);
         setBackstageLoading(false);
+        setBackstageBanner(null);
         if (info.mac_addresses.length > 0) {
           onSaveMacRef.current?.(targetDeviceId, info.mac_addresses[0]);
         }
@@ -3036,6 +3042,17 @@ export function RemoteViewer({
           }}
           onRefreshSysInfo={() => {
             setBackstageLoading(true);
+            if (backstageTimeoutRef.current !== null) {
+              window.clearTimeout(backstageTimeoutRef.current);
+            }
+            backstageTimeoutRef.current = window.setTimeout(() => {
+              setBackstageLoading(false);
+              setBackstageBanner({
+                ok: false,
+                message:
+                  "Sin respuesta del equipo remoto. Asegúrate de que el equipo remoto también esté actualizado a v0.1.78+.",
+              });
+            }, 12000);
             clientRef.current?.requestBackstageSysInfo();
           }}
           onKillProcess={(pid) => {

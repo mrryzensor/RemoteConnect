@@ -39,17 +39,21 @@ pub fn exec_hidden_shell(shell: &str, command: &str) -> (String, String, i32) {
     let output = {
         let mut cmd = if shell.eq_ignore_ascii_case("cmd") {
             let mut c = std::process::Command::new("cmd.exe");
-            c.args(["/C", trimmed]);
+            c.args(["/C", &format!("chcp 65001 >nul & {}", trimmed)]);
             c
         } else {
             let mut c = std::process::Command::new("powershell.exe");
+            let utf8_cmd = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {}",
+                trimmed
+            );
             c.args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-ExecutionPolicy",
                 "Bypass",
                 "-Command",
-                trimmed,
+                &utf8_cmd,
             ]);
             c
         };
@@ -81,9 +85,9 @@ pub fn collect_sys_info() -> SessionMessage {
     {
         let ps_script = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+$cpu = (Get-CimInstance Win32_Processor -OperationTimeoutSec 3 | Measure-Object -Property LoadPercentage -Average).Average
 if ($null -eq $cpu) { $cpu = 0 }
-$os = Get-CimInstance Win32_OperatingSystem
+$os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 3
 $totalMb = [math]::Round(($os.TotalVisibleMemorySize) / 1024)
 $freeMb = [math]::Round(($os.FreePhysicalMemory) / 1024)
 $usedMb = [math]::Max(0, $totalMb - $freeMb)
@@ -91,19 +95,19 @@ $uptime = 0
 if ($os.LastBootUpTime) { $uptime = [math]::Floor(((Get-Date) - $os.LastBootUpTime).TotalSeconds) }
 $temp = $null
 try {
-  $tz = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Select-Object -First 1
+  $tz = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -OperationTimeoutSec 2 | Select-Object -First 1
   if ($tz -and $tz.CurrentTemperature -gt 2732) {
     $temp = [math]::Round(($tz.CurrentTemperature / 10.0) - 273.15, 1)
   }
 } catch {}
-$macs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=True" | Where-Object { $_.MACAddress } | Select-Object -ExpandProperty MACAddress -Unique)
-$disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
+$macs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=True" -OperationTimeoutSec 3 | Where-Object { $_.MACAddress } | Select-Object -ExpandProperty MACAddress -Unique)
+$disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -OperationTimeoutSec 3 | ForEach-Object {
   @{ name = $_.DeviceID; free_gb = [math]::Round($_.FreeSpace / 1GB, 1); total_gb = [math]::Round($_.Size / 1GB, 1) }
 })
-$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 35 | ForEach-Object {
+$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 | ForEach-Object {
   @{ pid = [uint32]$_.Id; name = $_.ProcessName; mem_mb = [math]::Round($_.WorkingSet64 / 1MB, 1) }
 })
-$svcs = @(Get-Service | Sort-Object @{Expression={$_.Status -ne 'Running'}}, DisplayName | Select-Object -First 80 | ForEach-Object {
+$svcs = @(Get-Service | Sort-Object @{Expression={$_.Status -ne 'Running'}}, DisplayName | Select-Object -First 60 | ForEach-Object {
   @{ name = $_.Name; display_name = $_.DisplayName; status = $_.Status.ToString() }
 })
 @{

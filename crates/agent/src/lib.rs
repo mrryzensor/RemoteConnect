@@ -1464,13 +1464,10 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let (ok, message) = crate::backstage::send_windows_sas();
                 let resp = SessionMessage::BackstageActionResult { ok, message };
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 
@@ -1482,13 +1479,10 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let (ok, message) = crate::backstage::trigger_remote_reboot(safe_mode);
                 let resp = SessionMessage::BackstageActionResult { ok, message };
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 
@@ -1498,9 +1492,7 @@ fn handle_session_message(
             }
             let actual = sess.privacy.set_enabled(enabled);
             let resp = SessionMessage::PrivacyScreenState { enabled: actual };
-            if !sess.p2p.send_control_if_ready(&resp) {
-                send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &resp);
-            }
+            send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &resp);
         }
 
         SessionMessage::BackstageExec {
@@ -1514,7 +1506,6 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let (stdout, stderr, exit_code) =
                     crate::backstage::exec_hidden_shell(&shell, &command);
@@ -1524,9 +1515,7 @@ fn handle_session_message(
                     stderr,
                     exit_code,
                 };
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 
@@ -1534,12 +1523,9 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let resp = crate::backstage::collect_sys_info();
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 
@@ -1550,13 +1536,10 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let (ok, message) = crate::backstage::kill_process(pid);
                 let resp = SessionMessage::BackstageActionResult { ok, message };
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 
@@ -1567,13 +1550,10 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            let p2p = sess.p2p.clone();
             tokio::task::spawn_blocking(move || {
                 let (ok, message) = crate::backstage::service_action(&name, &action);
                 let resp = SessionMessage::BackstageActionResult { ok, message };
-                if !p2p.send_control_if_ready(&resp) {
-                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
-                }
+                send_encrypted_session_msg(&out_tx, &sid, &e2e, &resp);
             });
         }
 

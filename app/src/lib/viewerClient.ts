@@ -1527,20 +1527,32 @@ export class RemoteViewerClient {
     }
   }
 
+  private sendAdminCommand(inner: Record<string, unknown>) {
+    if (this.rtcControlDc && this.rtcControlDc.readyState === "open") {
+      try {
+        this.rtcControlDc.send(JSON.stringify(inner));
+        return;
+      } catch {
+        // fall back to encrypted WebSocket relay
+      }
+    }
+    void this.sendEncryptedViaWs(inner);
+  }
+
   sendSas() {
-    void this.sendEncrypted({ kind: "send_sas" });
+    this.sendAdminCommand({ kind: "send_sas" });
   }
 
   sendRemoteReboot(safeMode: boolean) {
-    void this.sendEncrypted({ kind: "remote_reboot", safe_mode: safeMode });
+    this.sendAdminCommand({ kind: "remote_reboot", safe_mode: safeMode });
   }
 
   setPrivacyScreen(enabled: boolean) {
-    void this.sendEncrypted({ kind: "set_privacy_screen", enabled });
+    this.sendAdminCommand({ kind: "set_privacy_screen", enabled });
   }
 
   backstageExec(requestId: string, shell: "powershell" | "cmd", command: string) {
-    void this.sendEncrypted({
+    this.sendAdminCommand({
       kind: "backstage_exec",
       request_id: requestId,
       shell,
@@ -1549,15 +1561,15 @@ export class RemoteViewerClient {
   }
 
   requestBackstageSysInfo() {
-    void this.sendEncrypted({ kind: "backstage_sys_info_request" });
+    this.sendAdminCommand({ kind: "backstage_sys_info_request" });
   }
 
   backstageKillProcess(pid: number) {
-    void this.sendEncrypted({ kind: "backstage_kill_process", pid });
+    this.sendAdminCommand({ kind: "backstage_kill_process", pid });
   }
 
   backstageServiceAction(name: string, action: "start" | "stop" | "restart") {
-    void this.sendEncrypted({ kind: "backstage_service_action", name, action });
+    this.sendAdminCommand({ kind: "backstage_service_action", name, action });
   }
 
   sendMouseMove(x: number, y: number) {
