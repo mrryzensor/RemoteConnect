@@ -1187,7 +1187,7 @@ pub(crate) fn check_latest_release_sync() -> Result<LatestReleaseInfo, String> {
             "NUL",
             "-w",
             "%{url_effective}",
-            "https://github.com/mrryzensor/RemoteConnnect/releases/latest",
+            "https://github.com/mrryzensor/RemoteConnect/releases/latest",
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -1206,11 +1206,11 @@ pub(crate) fn check_latest_release_sync() -> Result<LatestReleaseInfo, String> {
 
     let has_update = parse_semver_tuple(&tag) > parse_semver_tuple(&current_version);
     let windows_url = format!(
-        "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Portable-x64.exe",
+        "https://github.com/mrryzensor/RemoteConnect/releases/download/{}/RemoteConnect-Portable-x64.exe",
         tag
     );
     let android_url = format!(
-        "https://github.com/mrryzensor/RemoteConnnect/releases/download/{}/RemoteConnect-Android-arm64.apk",
+        "https://github.com/mrryzensor/RemoteConnect/releases/download/{}/RemoteConnect-Android-arm64.apk",
         tag
     );
     Ok(LatestReleaseInfo {

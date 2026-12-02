@@ -14,3 +14,9 @@ remoteconnect-config.json
 .DS_Store
 Thumbs.db
 *.log
+
+# Android signing private keys
+.github/android-signing/*.pk8
+*.pk8
+__pycache__/
+*.pyc

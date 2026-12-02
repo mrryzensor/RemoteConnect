@@ -409,7 +409,7 @@ function MainApp() {
       } else {
         // 2. Fallback to GitHub Releases API (Android / Web)
         const res = await fetch(
-          "https://api.github.com/repos/mrryzensor/RemoteConnnect/releases/latest",
+          "https://api.github.com/repos/mrryzensor/RemoteConnect/releases/latest",
           { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" }
         );
         if (!res.ok) {
@@ -439,7 +439,7 @@ function MainApp() {
       if (isAndroid) {
         const apkUrl =
           androidUrl ||
-          `https://github.com/mrryzensor/RemoteConnnect/releases/download/${tag}/RemoteConnect-Android-arm64.apk`;
+          `https://github.com/mrryzensor/RemoteConnect/releases/download/${tag}/RemoteConnect-Android-arm64.apk`;
         setAndroidUpdateUrl(apkUrl);
         setAndroidDownloadState("idle");
         setAndroidDownloadPct(0);
@@ -450,7 +450,7 @@ function MainApp() {
 
       const exeUrl =
         windowsUrl ||
-        `https://github.com/mrryzensor/RemoteConnnect/releases/download/${tag}/RemoteConnect-Portable-x64.exe`;
+        `https://github.com/mrryzensor/RemoteConnect/releases/download/${tag}/RemoteConnect-Portable-x64.exe`;
 
       setUpdatingStatus(`Actualizando a ${tag}...`);
       await installWindowsUpdate(exeUrl);
