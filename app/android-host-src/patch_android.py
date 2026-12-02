@@ -249,24 +249,34 @@ class MainActivity : TauriActivity() {{
           onBackPressedDispatcher.onBackPressed()
           return
         }}
-        wv.evaluateJavascript("Boolean(window.__remoteConnectInViewer)") {{ res ->
-          if (res == "true") {{
-            val now = System.currentTimeMillis()
-            if (now - lastBackPressMs <= 1800L) {{
-              lastBackPressMs = 0L
-              wv.evaluateJavascript("window.__onAndroidDoubleBack && window.__onAndroidDoubleBack()", null)
+        wv.evaluateJavascript("Boolean(window.__remoteConnectMandatoryUpdate)") {{ mustUpdate ->
+          if (mustUpdate == "true") {{
+            Toast.makeText(
+              this@MainActivity,
+              "Actualización obligatoria: descarga e instala para continuar",
+              Toast.LENGTH_SHORT
+            ).show()
+            return@evaluateJavascript
+          }}
+          wv.evaluateJavascript("Boolean(window.__remoteConnectInViewer)") {{ res ->
+            if (res == "true") {{
+              val now = System.currentTimeMillis()
+              if (now - lastBackPressMs <= 1800L) {{
+                lastBackPressMs = 0L
+                wv.evaluateJavascript("window.__onAndroidDoubleBack && window.__onAndroidDoubleBack()", null)
+              }} else {{
+                lastBackPressMs = now
+                Toast.makeText(
+                  this@MainActivity,
+                  "Presiona atrás nuevamente para volver al panel",
+                  Toast.LENGTH_SHORT
+                ).show()
+              }}
             }} else {{
-              lastBackPressMs = now
-              Toast.makeText(
-                this@MainActivity,
-                "Presiona atrás nuevamente para volver al panel",
-                Toast.LENGTH_SHORT
-              ).show()
+              isEnabled = false
+              onBackPressedDispatcher.onBackPressed()
+              isEnabled = true
             }}
-          }} else {{
-            isEnabled = false
-            onBackPressedDispatcher.onBackPressed()
-            isEnabled = true
           }}
         }}
       }}

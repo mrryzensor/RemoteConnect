@@ -170,6 +170,11 @@ function MainApp() {
   const [appVersion, setAppVersion] = useState<string>("0.1.29");
 
   useEffect(() => {
+    (window as unknown as { __remoteConnectMandatoryUpdate?: boolean }).__remoteConnectMandatoryUpdate =
+      Boolean(androidUpdateUrl);
+  }, [androidUpdateUrl]);
+
+  useEffect(() => {
     const w = window as unknown as {
       __onAndroidUpdateProgress?: (pct: number) => void;
       __onAndroidUpdateReady?: () => void;
@@ -719,19 +724,11 @@ function MainApp() {
               </div>
               {androidUpdateUrl && (
                 <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setUpdatingStatus(null);
-                      setAndroidUpdateUrl(null);
-                    }}
-                  >
-                    Cerrar
-                  </button>
                   {androidDownloadState === "ready" ? (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
+                      style={{ width: "100%" }}
                       onClick={() => {
                         const bridge = (
                           window as unknown as {
@@ -745,12 +742,13 @@ function MainApp() {
                         }
                       }}
                     >
-                      Instalar APK ahora
+                      Instalar actualización ahora
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
+                      style={{ width: "100%" }}
                       disabled={androidDownloadState === "downloading"}
                       onClick={() => {
                         const bridge = (

@@ -2115,20 +2115,11 @@ export function RemoteViewer({
               Solo lectura
             </span>
           )}
-          <span
-            style={{
-              fontSize: 11.5,
-              color: "var(--text-muted)",
-              fontFamily: "JetBrains Mono, monospace",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <span>{liveFps} FPS</span>
-            <span>{liveKbps} kbps</span>
+          <span className="viewer-metrics">
+            <span className="viewer-metric-fps">{liveFps} FPS</span>
+            <span className="viewer-metric-kbps">{liveKbps} kbps</span>
             {rttMs !== null && (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+              <span className="viewer-metric-rtt">
                 <Activity size={11} />
                 {rttMs} ms
               </span>
