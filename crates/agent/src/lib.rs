@@ -902,15 +902,15 @@ fn start_session(
             },
             move |raw| {
                 if raw.len() > 6 && raw[0] == PACKET_VOICE_OPUS {
-                    let sr = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]);
-                    let ch = raw[5];
+                    let ch = raw[5].clamp(1, 2);
+                    // RFC 6716 Opus always decodes cleanly at 48 kHz regardless of encoder rate
                     if let Ok(mut dec_guard) = voice_opus_dec.lock() {
                         let need_new = dec_guard
                             .as_ref()
-                            .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                            .map(|d| d.sample_rate() != 48_000 || d.channels() != ch)
                             .unwrap_or(true);
                         if need_new {
-                            *dec_guard = OpusVoiceDecoder::new(sr, ch);
+                            *dec_guard = OpusVoiceDecoder::new(48_000, ch);
                         }
                         if let Some(dec) = dec_guard.as_mut() {
                             if let Some(pcm) = dec.decode_to_pcm16_le(&raw[6..]) {

@@ -860,15 +860,14 @@ async fn run_viewer_session(
                                                     }
                                                     Some(PACKET_AUDIO_OPUS) if pkt.len() > 7 => {
                                                         if !amuted.load(Ordering::Relaxed) && !vactive.load(Ordering::Relaxed) {
-                                                            let sr = u32::from_be_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
-                                                            let ch = u16::from_be_bytes([pkt[5], pkt[6]]) as u8;
+                                                            let ch = (u16::from_be_bytes([pkt[5], pkt[6]]) as u8).clamp(1, 2);
                                                             if let Ok(mut g) = sys_opus_dec.lock() {
                                                                 let need_new = g
                                                                     .as_ref()
-                                                                    .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                                                                    .map(|d| d.sample_rate() != 48_000 || d.channels() != ch)
                                                                     .unwrap_or(true);
                                                                 if need_new {
-                                                                    *g = OpusVoiceDecoder::new(sr, ch);
+                                                                    *g = OpusVoiceDecoder::new(48_000, ch);
                                                                 }
                                                                 if let Some(dec) = g.as_mut() {
                                                                     if let Some(pcm) = dec.decode_to_pcm16_le(&pkt[7..]) {
@@ -886,15 +885,14 @@ async fn run_viewer_session(
                                                         }
                                                     }
                                                     Some(PACKET_VOICE_OPUS) if pkt.len() > 6 => {
-                                                        let sr = u32::from_be_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
-                                                        let ch = pkt[5];
+                                                        let ch = pkt[5].clamp(1, 2);
                                                         if let Ok(mut g) = voice_opus_dec.lock() {
                                                             let need_new = g
                                                                 .as_ref()
-                                                                .map(|d| d.sample_rate() != sr || d.channels() != ch)
+                                                                .map(|d| d.sample_rate() != 48_000 || d.channels() != ch)
                                                                 .unwrap_or(true);
                                                             if need_new {
-                                                                *g = OpusVoiceDecoder::new(sr, ch);
+                                                                *g = OpusVoiceDecoder::new(48_000, ch);
                                                             }
                                                             if let Some(dec) = g.as_mut() {
                                                                 if let Some(pcm) = dec.decode_to_pcm16_le(&pkt[6..]) {

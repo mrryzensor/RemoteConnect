@@ -30,7 +30,7 @@ pub const PACKET_AUDIO_OPUS: u8 = 0x07;
 /// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
 /// on local speakers (+WASAPI output latency + room reverb tail) so speaker bleed never
 /// bounces back or causes infinite echo / acoustic feedback screech.
-const ECHO_SUPPRESS_TAIL_MS: u64 = 500;
+const ECHO_SUPPRESS_TAIL_MS: u64 = 750;
 
 fn is_loopback_or_stereo_mix(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
@@ -175,9 +175,9 @@ pub fn spawn_mic_capture(
 
                     // Adaptive noise floor: tracks constant mic static/hum without opening the gate
                     if rms < *noise_floor_rms * 1.6 {
-                        *noise_floor_rms = (*noise_floor_rms * 0.92 + rms * 0.08).clamp(0.006, 0.06);
+                        *noise_floor_rms = (*noise_floor_rms * 0.92 + rms * 0.08).clamp(0.010, 0.08);
                     }
-                    let gate_threshold = (*noise_floor_rms * 2.4).max(0.018);
+                    let gate_threshold = (*noise_floor_rms * 2.6).max(0.028);
                     if rms > gate_threshold {
                         let _ = tx_c.send(VoiceChunk {
                             sample_rate: VOICE_SAMPLE_RATE,
@@ -651,10 +651,13 @@ impl OpusVoiceDecoder {
     /// Decode an Opus packet into little-endian i16 PCM bytes.
     pub fn decode_to_pcm16_le(&mut self, opus_bytes: &[u8]) -> Option<Vec<u8>> {
         let max_per_ch = self.pcm_out.len() / (self.channels as usize);
-        let decoded_per_ch = self
-            .dec
-            .decode_s16(opus_bytes, max_per_ch, &mut self.pcm_out)
-            .ok()?;
+        let decoded_per_ch = match self.dec.decode_s16(opus_bytes, max_per_ch, &mut self.pcm_out) {
+            Ok(n) => n,
+            Err(e) => {
+                warn!("Opus decode error (len={}): {:?}", opus_bytes.len(), e);
+                return None;
+            }
+        };
         let total = decoded_per_ch * (self.channels as usize);
         let mut out = Vec::with_capacity(total * 2);
         for &s in &self.pcm_out[..total] {
