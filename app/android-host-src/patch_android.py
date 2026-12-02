@@ -482,7 +482,10 @@ class MainActivity : TauriActivity() {{
       var recorder: AudioRecord? = null
       var aec: AcousticEchoCanceler? = null
       var ns: NoiseSuppressor? = null
+      val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+      val prevAudioMode = audioMgr?.mode ?: android.media.AudioManager.MODE_NORMAL
       try {{
+        try {{ audioMgr?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION }} catch (_: Exception) {{}}
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
           sampleRate,
@@ -536,6 +539,7 @@ class MainActivity : TauriActivity() {{
         try {{ ns?.release() }} catch (_: Exception) {{}}
         try {{ recorder?.stop() }} catch (_: Exception) {{}}
         try {{ recorder?.release() }} catch (_: Exception) {{}}
+        try {{ audioMgr?.mode = prevAudioMode }} catch (_: Exception) {{}}
       }}
     }}
   }}

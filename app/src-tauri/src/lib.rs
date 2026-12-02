@@ -184,6 +184,13 @@ pub struct AppConfig {
 
 static CONFIG_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+pub(crate) fn config_dir_path() -> PathBuf {
+    AppConfig::config_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 #[cfg(target_os = "windows")]
 fn deterministic_machine_device_id() -> Option<String> {
     use windows::core::PCWSTR;
@@ -894,16 +901,42 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
             let app_ipc = app.clone();
             tauri::async_runtime::spawn(async move {
                 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                let mut service_sync_attempted = false;
                 loop {
                     match tokio::net::TcpStream::connect(HEADLESS_IPC_ADDR).await {
                         Ok(stream) => {
                             let (rd, mut wr) = stream.into_split();
                             let mut lines = BufReader::new(rd).lines();
+                            let mut hello_received = false;
+                            let hello_deadline = tokio::time::sleep(std::time::Duration::from_millis(1600));
+                            tokio::pin!(hello_deadline);
                             loop {
                                 tokio::select! {
+                                    _ = &mut hello_deadline, if !hello_received && !service_sync_attempted => {
+                                        // Older RemoteConnectSvc (< v0.1.81) does not emit service_hello -> upgrade it!
+                                        service_sync_attempted = true;
+                                        let cfg_dir = config_dir_path();
+                                        let _ = std::thread::spawn(move || {
+                                            let _ = win_service::install_service_elevated(&cfg_dir);
+                                        });
+                                    }
                                     line_res = lines.next_line() => {
                                         match line_res {
                                             Ok(Some(line)) => {
+                                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                                                    if v.get("event").and_then(|e| e.as_str()) == Some("service_hello") {
+                                                        hello_received = true;
+                                                        let svc_ver = v.get("version").and_then(|s| s.as_str()).unwrap_or("");
+                                                        if !svc_ver.is_empty() && svc_ver != env!("CARGO_PKG_VERSION") && !service_sync_attempted {
+                                                            service_sync_attempted = true;
+                                                            let cfg_dir = config_dir_path();
+                                                            let _ = std::thread::spawn(move || {
+                                                                let _ = win_service::install_service_elevated(&cfg_dir);
+                                                            });
+                                                        }
+                                                        continue;
+                                                    }
+                                                }
                                                 if let Ok(ev) = serde_json::from_str::<AgentEvent>(&line) {
                                                     process_desktop_agent_event(&app_ipc, ev);
                                                 }
@@ -2039,6 +2072,14 @@ pub fn run() {
                                 let h = handle_srv.clone();
                                 tokio::spawn(async move {
                                     let (rd, mut wr) = stream.into_split();
+                                    // Announce exact service binary version so GUI detects stale services immediately
+                                    let hello = format!(
+                                        "{{\"event\":\"service_hello\",\"version\":\"{}\"}}\n",
+                                        env!("CARGO_PKG_VERSION")
+                                    );
+                                    if wr.write_all(hello.as_bytes()).await.is_err() {
+                                        return;
+                                    }
                                     // Replay any currently active sessions immediately
                                     for (sid, vname) in snapshot {
                                         let ev = AgentEvent::SessionStarted {

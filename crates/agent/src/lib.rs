@@ -909,6 +909,19 @@ fn start_session(
                 settings_kf.wake_capture();
             },
             move |raw| {
+                if raw.len() > 6 && (raw[0] == PACKET_VOICE_OPUS || raw[0] == PACKET_VOICE_PCM) {
+                    // Auto-spawn VoicePlayer if viewer voice packets arrive before VoiceCallControl("start")
+                    if let Ok(mut guard) = settings_voice.voice_player.lock() {
+                        if guard.is_none() {
+                            settings_voice.voice_active.store(true, Ordering::SeqCst);
+                            let last_pb = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                            *guard = Some(VoicePlayer::spawn(
+                                settings_voice.voice_active.clone(),
+                                last_pb,
+                            ));
+                        }
+                    }
+                }
                 if raw.len() > 6 && raw[0] == PACKET_VOICE_OPUS {
                     let ch = raw[5].clamp(1, 2);
                     // RFC 6716 Opus always decodes cleanly at 48 kHz regardless of encoder rate

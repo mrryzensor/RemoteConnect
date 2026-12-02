@@ -93,17 +93,27 @@ pub fn apply_update_elevated(temp_exe: &Path, target_exe: &Path, background: boo
 
 /// Executed inside the elevated `--apply-update <temp> <target>` process.
 pub fn perform_apply_update(temp_exe: &str, target_exe: &str, background: bool) {
-    let _ = std::process::Command::new("sc.exe")
-        .args(["stop", SERVICE_NAME])
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .status();
-    std::thread::sleep(Duration::from_millis(900));
+    let svc_was_installed = is_service_installed();
+    if svc_was_installed {
+        let _ = std::process::Command::new("sc.exe")
+            .args(["stop", SERVICE_NAME])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        // Wait up to 6 seconds until RemoteConnectSvc actually reaches STOPPED
+        for _ in 0..30 {
+            if !is_service_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 
     let temp_path = Path::new(temp_exe);
     let target_path = Path::new(target_exe);
 
     // Move old exe aside if still held briefly, then copy new binary into place
-    for _ in 0..8 {
+    for _ in 0..10 {
         if std::fs::copy(temp_path, target_path).is_ok() {
             break;
         }
@@ -115,12 +125,25 @@ pub fn perform_apply_update(temp_exe: &str, target_exe: &str, background: bool) 
         std::thread::sleep(Duration::from_millis(400));
     }
 
-    // Refresh Windows Firewall rule for the updated binary and restart RemoteConnectSvc
+    // Refresh Windows Firewall rule for the updated binary and ensure RemoteConnectSvc
+    // points to `target_path` before restarting it.
     ensure_firewall_rule(target_path);
-    let _ = std::process::Command::new("sc.exe")
-        .args(["start", SERVICE_NAME])
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .status();
+    if svc_was_installed {
+        let cfg_dir = crate::config_dir_path();
+        let bin_path = format!(
+            "\"{}\" --service --config-dir \"{}\"",
+            target_path.display(),
+            cfg_dir.display()
+        );
+        let _ = std::process::Command::new("sc.exe")
+            .args(["config", SERVICE_NAME, "binPath=", &bin_path])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        let _ = std::process::Command::new("sc.exe")
+            .args(["start", SERVICE_NAME])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+    }
 
     let mut cmd = std::process::Command::new(target_path);
     if background {
@@ -340,7 +363,13 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(2));
+        // Check STOP_REQUESTED every 100ms so `sc.exe stop RemoteConnectSvc` finishes in <200ms!
+        for _ in 0..20 {
+            if STOP_REQUESTED.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     if let Some((h_proc, _)) = active_child {

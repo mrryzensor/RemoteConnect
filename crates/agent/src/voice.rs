@@ -30,7 +30,7 @@ pub const PACKET_AUDIO_OPUS: u8 = 0x07;
 /// Echo-tail suppression window (ms): suppresses local mic while remote voice is playing
 /// on local speakers (+WASAPI output latency + room reverb tail) so speaker bleed never
 /// bounces back or causes infinite echo / acoustic feedback screech.
-const ECHO_SUPPRESS_TAIL_MS: u64 = 750;
+const ECHO_SUPPRESS_TAIL_MS: u64 = 850;
 
 fn is_loopback_or_stereo_mix(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
@@ -336,13 +336,21 @@ impl VoicePlayer {
         let last_pb_thread = last_playback_ms.clone();
 
         std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_MULTITHREADED,
+                );
+            }
             let host = cpal::default_host();
             let Some(device) = host.default_output_device() else {
                 warn!("No output speaker device available for voice playback");
                 return;
             };
+            let dev_name = device.name().unwrap_or_else(|_| "unknown".into());
             let Ok(supported) = device.default_output_config() else {
-                warn!("Failed to query default speaker output config");
+                warn!("Failed to query default speaker output config on '{}'", dev_name);
                 return;
             };
 
@@ -355,8 +363,8 @@ impl VoicePlayer {
             }
 
             info!(
-                "Starting native voice speaker playback: {} Hz, {} ch, {:?}",
-                dev_rate, dev_ch, sample_format
+                "Starting native voice speaker playback on '{}': {} Hz, {} ch, {:?}",
+                dev_name, dev_rate, dev_ch, sample_format
             );
 
             let err_fn = |err| warn!("Voice speaker playback error: {}", err);
@@ -526,7 +534,7 @@ impl VoicePlayer {
             mono.push(sum / (ch as f32));
         }
 
-        if peak > 140 {
+        if peak > 90 {
             self.last_playback_ms
                 .store(now_epoch_ms(), Ordering::Relaxed);
         }
