@@ -2366,18 +2366,24 @@ export function RemoteViewer({
               {status === "disconnected" && "Desconectado"}
             </div>
             <div>{statusDetail}</div>
-            {status === "disconnected" && (
+            {(status === "disconnected" || status === "waiting_approval") && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const cleanPin = retryPin.trim();
+                  if (status === "waiting_approval" && !cleanPin) return;
                   activePinRef.current = cleanPin || undefined;
                   rememberPinRef.current = rememberRetryPin;
                   if (rememberRetryPin && cleanPin) {
                     onRememberPin?.(targetDeviceId, cleanPin);
                   }
+                  clientRef.current?.disconnect();
                   setStatus("connecting");
-                  setStatusDetail("Reintentando conexión...");
+                  setStatusDetail(
+                    cleanPin
+                      ? "Conectando con contraseña/PIN..."
+                      : "Reintentando conexión..."
+                  );
                   void clientRef.current?.connect({
                     serverUrl,
                     targetDeviceId,
@@ -2398,7 +2404,11 @@ export function RemoteViewer({
                   <Lock size={15} className="input-icon-left" />
                   <input
                     type={showRetryPin ? "text" : "password"}
-                    placeholder="Ingresa PIN o contraseña"
+                    placeholder={
+                      status === "waiting_approval"
+                        ? "O ingresa PIN / contraseña directa"
+                        : "Ingresa PIN o contraseña"
+                    }
                     value={retryPin}
                     onChange={(e) => setRetryPin(e.target.value)}
                     style={{ width: "100%", paddingRight: 38 }}
@@ -2431,31 +2441,43 @@ export function RemoteViewer({
                   Recordar contraseña para este equipo
                 </label>
                 <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
-                  <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>
-                    Reintentar conexión
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    style={{ flex: 1 }}
+                    disabled={status === "waiting_approval" && !retryPin.trim()}
+                  >
+                    {status === "waiting_approval"
+                      ? "Conectar con PIN/contraseña"
+                      : "Reintentar conexión"}
                   </button>
+                  {status === "disconnected" && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        activePinRef.current = undefined;
+                        setStatus("waiting_approval");
+                        setStatusDetail("Solicitando aprobación al equipo remoto...");
+                        void clientRef.current?.connect({
+                          serverUrl,
+                          targetDeviceId,
+                          viewerName,
+                          pin: undefined,
+                          authToken,
+                        });
+                      }}
+                    >
+                      Solicitar aprobación
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => {
-                      activePinRef.current = undefined;
-                      setStatus("waiting_approval");
-                      setStatusDetail("Solicitando aprobación al equipo remoto...");
-                      void clientRef.current?.connect({
-                        serverUrl,
-                        targetDeviceId,
-                        viewerName,
-                        pin: undefined,
-                        authToken,
-                      });
+                      clientRef.current?.disconnect();
+                      onExit(statusDetail);
                     }}
-                  >
-                    Solicitar aprobación
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => onExit(statusDetail)}
                   >
                     Volver al panel
                   </button>

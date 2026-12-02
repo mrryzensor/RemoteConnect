@@ -1343,6 +1343,18 @@ function MainApp() {
                           </button>
                           <button
                             className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setNewDevName(dev.name);
+                              setNewDevId(formatDeviceId(dev.id));
+                              setNewDevPin(dev.pin ?? "");
+                              setShowAddDevice(true);
+                            }}
+                            title="Configurar contraseña o PIN de acceso rápido"
+                          >
+                            <KeyRound size={13} />
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
                             onClick={() => handleDeleteDevice(dev.id)}
                             title="Eliminar de la libreta"
                           >

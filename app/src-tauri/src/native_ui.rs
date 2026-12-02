@@ -856,11 +856,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
                                 ui.add_space(6.0);
                                 ui.label(RichText::new(&status_detail).size(13.0).color(muted));
-                                if status == "disconnected" {
+                                if status == "disconnected" || status == "waiting_approval" {
                                     ui.add_space(14.0);
                                     ui.add(
                                         egui::TextEdit::singleline(&mut v.retry_pin)
-                                            .hint_text("Ingresa PIN o contraseña")
+                                            .hint_text(if status == "waiting_approval" {
+                                                "O ingresa PIN / contraseña directa"
+                                            } else {
+                                                "Ingresa PIN o contraseña"
+                                            })
                                             .password(true)
                                             .desired_width(260.0),
                                     );
@@ -871,12 +875,20 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     );
                                     ui.add_space(10.0);
                                     ui.horizontal(|ui| {
+                                        let submit_lbl = if status == "waiting_approval" {
+                                            "Conectar con PIN/contraseña"
+                                        } else {
+                                            "Reintentar conexión"
+                                        };
+                                        let can_submit = status != "waiting_approval"
+                                            || !v.retry_pin.trim().is_empty();
                                         if ui
-                                            .add(
+                                            .add_enabled(
+                                                can_submit,
                                                 egui::Button::new(
-                                                    RichText::new("Reintentar conexión").color(Color32::WHITE),
+                                                    RichText::new(submit_lbl).color(Color32::WHITE),
                                                 )
-                                                .fill(Color32::from_rgb(2, 132, 199)),
+                                                .fill(Color32::from_rgb(45, 57, 143)),
                                             )
                                             .clicked()
                                         {
@@ -887,7 +899,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                 v.remember_retry_pin,
                                             ));
                                         }
-                                        if ui.button("Solicitar aprobación").clicked() {
+                                        if status == "disconnected"
+                                            && ui.button("Solicitar aprobación").clicked()
+                                        {
                                             retry_req = Some((v.target_id.clone(), None, false));
                                         }
                                         if ui.button("Volver al panel").clicked() {
