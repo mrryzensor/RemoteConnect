@@ -467,11 +467,20 @@ export class RemoteViewerClient {
             msg.payload as string
           );
           const kind = inner.kind as string;
-          // Strictly WebRTC P2P signaling only over WebSocket (zero control/media relay)
+          // Accept WebRTC signaling + E2E admin/file/clipboard fallback responses over WebSocket
           if (
             kind === "rtc_offer" ||
             kind === "rtc_answer" ||
-            kind === "rtc_ice_candidate"
+            kind === "rtc_ice_candidate" ||
+            kind === "backstage_sys_info" ||
+            kind === "backstage_exec_result" ||
+            kind === "backstage_action_result" ||
+            kind === "privacy_screen_state" ||
+            kind === "file_list_response" ||
+            kind === "file_chunk" ||
+            kind === "file_transfer_status" ||
+            kind === "clipboard_sync" ||
+            kind === "clipboard_files_available"
           ) {
             this.handleSessionMessage(inner);
           }

@@ -14,7 +14,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+const MAX_OUTPUT_BYTES: usize = 12 * 1024;
 
 fn truncate_str(mut s: String) -> String {
     if s.len() > MAX_OUTPUT_BYTES {
@@ -23,7 +23,7 @@ fn truncate_str(mut s: String) -> String {
             end -= 1;
         }
         s.truncate(end);
-        s.push_str("\n... [salida truncada a 64 KB]");
+        s.push_str("\n... [salida truncada a 12 KB]");
     }
     s
 }
@@ -104,10 +104,10 @@ $macs = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=T
 $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -OperationTimeoutSec 3 | ForEach-Object {
   @{ name = $_.DeviceID; free_gb = [math]::Round($_.FreeSpace / 1GB, 1); total_gb = [math]::Round($_.Size / 1GB, 1) }
 })
-$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 | ForEach-Object {
+$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 25 | ForEach-Object {
   @{ pid = [uint32]$_.Id; name = $_.ProcessName; mem_mb = [math]::Round($_.WorkingSet64 / 1MB, 1) }
 })
-$svcs = @(Get-Service | Sort-Object @{Expression={$_.Status -ne 'Running'}}, DisplayName | Select-Object -First 60 | ForEach-Object {
+$svcs = @(Get-Service | Sort-Object @{Expression={$_.Status -ne 'Running'}}, DisplayName | Select-Object -First 50 | ForEach-Object {
   @{ name = $_.Name; display_name = $_.DisplayName; status = $_.Status.ToString() }
 })
 @{
