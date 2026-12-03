@@ -15,6 +15,8 @@ const PACKET_VIDEO_H264 = 0x04;
 const PACKET_VOICE_PCM = 0x05;
 const PACKET_VOICE_OPUS = 0x06;
 const PACKET_AUDIO_OPUS = 0x07;
+const INPUT_PKT_MOUSE_MOVE = 0x10;
+const INPUT_PKT_READY_ACK = 0x11;
 
 export interface ViewerCallbacks {
   onStatus: (
@@ -93,8 +95,12 @@ export class RemoteViewerClient {
   private rtcPc: RTCPeerConnection | null = null;
   private rtcControlDc: RTCDataChannel | null = null;
   private rtcMediaDc: RTCDataChannel | null = null;
+  private rtcInputDc: RTCDataChannel | null = null;
   private p2pControlReady = false;
   private p2pMediaReady = false;
+  private p2pInputReady = false;
+  private mouseMoveBuf = new ArrayBuffer(9);
+  private mouseMoveView = new DataView(this.mouseMoveBuf);
   private rtcRemoteDescSet = false;
   private pendingRemoteIce: RTCIceCandidateInit[] = [];
   private p2pChunks = new Map<
@@ -514,9 +520,18 @@ export class RemoteViewerClient {
     const wasP2p = this.p2pMediaReady || this.p2pControlReady;
     this.p2pControlReady = false;
     this.p2pMediaReady = false;
+    this.p2pInputReady = false;
     this.rtcRemoteDescSet = false;
     this.pendingRemoteIce = [];
     this.p2pChunks.clear();
+    if (this.rtcInputDc) {
+      try {
+        this.rtcInputDc.close();
+      } catch {
+        // ignore
+      }
+      this.rtcInputDc = null;
+    }
     if (this.rtcControlDc) {
       try {
         this.rtcControlDc.close();
@@ -645,6 +660,29 @@ export class RemoteViewerClient {
       mediaDc.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {
           this.handleP2pMediaChunk(ev.data);
+        }
+      };
+
+      // Dedicated unordered/unreliable binary DataChannel for zero-friction mouse movement
+      // (zero head-of-line blocking, 9-byte binary packet, backwards-compatible via 0x11 ack).
+      const inputDc = pc.createDataChannel("input", {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      inputDc.binaryType = "arraybuffer";
+      this.rtcInputDc = inputDc;
+      inputDc.onclose = () => {
+        if (this.rtcInputDc === inputDc) {
+          this.p2pInputReady = false;
+        }
+      };
+      inputDc.onmessage = (ev) => {
+        if (this.rtcInputDc !== inputDc) return;
+        if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 1) {
+          const tag = new Uint8Array(ev.data)[0];
+          if (tag === INPUT_PKT_READY_ACK) {
+            this.p2pInputReady = true;
+          }
         }
       };
 
@@ -1364,7 +1402,7 @@ export class RemoteViewerClient {
         this.p2pControlReady = false;
       }
     }
-    if (inner.kind === "configure_stream") {
+    if (inner.kind === "stream_config") {
       this.pendingStreamConfig = inner;
     }
     // Strictly P2P-only: never relay control/input/files through the signaling server.
@@ -1467,7 +1505,30 @@ export class RemoteViewerClient {
     this.sendAdminCommand({ kind: "backstage_service_action", name, action });
   }
 
+  isFastInputReady(): boolean {
+    return (
+      this.p2pInputReady &&
+      this.rtcInputDc !== null &&
+      this.rtcInputDc.readyState === "open"
+    );
+  }
+
   sendMouseMove(x: number, y: number) {
+    if (
+      this.p2pInputReady &&
+      this.rtcInputDc &&
+      this.rtcInputDc.readyState === "open"
+    ) {
+      try {
+        this.mouseMoveView.setUint8(0, INPUT_PKT_MOUSE_MOVE);
+        this.mouseMoveView.setFloat32(1, x, false);
+        this.mouseMoveView.setFloat32(5, y, false);
+        this.rtcInputDc.send(this.mouseMoveBuf);
+        return;
+      } catch {
+        this.p2pInputReady = false;
+      }
+    }
     void this.sendEncrypted({ kind: "mouse_move", x, y });
   }
 

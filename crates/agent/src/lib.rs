@@ -658,6 +658,7 @@ async fn handle_connection(
                                     &out_tx,
                                     &video_tx,
                                     &p2p_in_tx,
+                                    &input_tx,
                                     event_tx,
                                     &mut sessions,
                                 );
@@ -729,6 +730,7 @@ async fn handle_connection(
                                     &out_tx,
                                     &video_tx,
                                     &p2p_in_tx,
+                                    &input_tx,
                                     event_tx,
                                     &mut sessions,
                                 );
@@ -853,6 +855,7 @@ fn start_session(
     out_tx: &mpsc::UnboundedSender<WsMessage>,
     video_tx: &mpsc::Sender<WsMessage>,
     p2p_in_tx: &mpsc::UnboundedSender<(String, SessionMessage)>,
+    input_tx: &std::sync::mpsc::Sender<InputAction>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
     sessions: &mut HashMap<String, RunningSession>,
 ) {
@@ -896,6 +899,9 @@ fn start_session(
         let p2p_tx = p2p_in_tx.clone();
         let settings_kf = settings.clone();
         let settings_voice = settings.clone();
+        let settings_fast_mouse = settings.clone();
+        let input_tx_fast = input_tx.clone();
+        let allow_input = permissions.allow_input;
         let voice_opus_dec: Arc<Mutex<Option<OpusVoiceDecoder>>> = Arc::new(Mutex::new(None));
         P2pManager::spawn(
             session_id.clone(),
@@ -952,6 +958,23 @@ fn start_session(
                         }
                     }
                 }
+            },
+            move |x, y| {
+                // Direct zero-hop dispatch from WebRTC UDP thread -> dedicated Win32 SendInput thread!
+                if !allow_input {
+                    return;
+                }
+                let wake_settings = if settings_fast_mouse.show_cursor.load(Ordering::Relaxed) {
+                    Some(settings_fast_mouse.clone())
+                } else {
+                    None
+                };
+                let _ = input_tx_fast.send(InputAction::MouseMove {
+                    x,
+                    y,
+                    bounds: settings_fast_mouse.bounds(),
+                    wake_settings,
+                });
             },
         )
     };

@@ -32,6 +32,7 @@ use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
+use crate::p2p::{INPUT_PKT_MOUSE_MOVE, INPUT_PKT_READY_ACK};
 use crate::voice::{
     encode_voice_packet, spawn_mic_capture, OpusVoiceDecoder, OpusVoiceEncoder, VoicePlayer,
     PACKET_AUDIO_OPUS, PACKET_VOICE_OPUS, PACKET_VOICE_PCM,
@@ -94,6 +95,7 @@ pub struct NativeViewerConfig {
 }
 
 enum ViewerCmd {
+    MouseMove(f64, f64),
     SendControl(SessionMessage),
     SetAudioMuted(bool),
     StartVoice,
@@ -110,9 +112,7 @@ pub struct NativeViewerHandle {
 
 impl NativeViewerHandle {
     pub fn send_mouse_move(&self, x: f64, y: f64) {
-        let _ = self
-            .cmd_tx
-            .send(ViewerCmd::SendControl(SessionMessage::MouseMove { x, y }));
+        let _ = self.cmd_tx.send(ViewerCmd::MouseMove(x, y));
     }
 
     pub fn send_mouse_button(&self, button: MouseBtn, pressed: bool, x: f64, y: f64) {
@@ -399,6 +399,9 @@ async fn run_viewer_session(
         Arc::new(AsyncMutex::new(None));
     let media_dc_slot: Arc<AsyncMutex<Option<Arc<RTCDataChannel>>>> =
         Arc::new(AsyncMutex::new(None));
+    let input_dc_slot: Arc<AsyncMutex<Option<Arc<RTCDataChannel>>>> =
+        Arc::new(AsyncMutex::new(None));
+    let input_dc_ready = Arc::new(AtomicBool::new(false));
     let remote_desc_set = Arc::new(AtomicBool::new(false));
     let pending_ice: Arc<AsyncMutex<Vec<RTCIceCandidateInit>>> =
         Arc::new(AsyncMutex::new(Vec::new()));
@@ -538,6 +541,27 @@ async fn run_viewer_session(
                             st.voice_muted = m;
                         }
                         repaint();
+                    }
+                    Some(ViewerCmd::MouseMove(x, y)) => {
+                        if input_dc_ready.load(Ordering::Acquire) {
+                            if let Some(dc) = input_dc_slot.lock().await.as_ref() {
+                                let mut buf = [0u8; 9];
+                                buf[0] = INPUT_PKT_MOUSE_MOVE;
+                                buf[1..5].copy_from_slice(&(x as f32).to_be_bytes());
+                                buf[5..9].copy_from_slice(&(y as f32).to_be_bytes());
+                                if dc.send(&Bytes::copy_from_slice(&buf)).await.is_ok() {
+                                    continue;
+                                }
+                                input_dc_ready.store(false, Ordering::Release);
+                            }
+                        }
+                        if let Some(dc) = control_dc_slot.lock().await.as_ref() {
+                            if let Ok(json) =
+                                serde_json::to_string(&SessionMessage::MouseMove { x, y })
+                            {
+                                let _ = dc.send_text(json).await;
+                            }
+                        }
                     }
                     Some(ViewerCmd::SendControl(smsg)) => {
                         if let Some(dc) = control_dc_slot.lock().await.as_ref() {
@@ -684,7 +708,7 @@ async fn run_viewer_session(
                                                 display_index: 0,
                                                 scale: init_scale,
                                                 bitrate_kbps: init_br,
-                                                show_cursor: true,
+                                                show_cursor: false,
                                             }) {
                                                 let _ = dc_open.send_text(j).await;
                                             }
@@ -765,6 +789,36 @@ async fn run_viewer_session(
                                             }
                                         }
                                         Box::pin(async {})
+                                    }));
+                                }
+
+                                // Create unordered/unreliable "input" DataChannel for zero-friction mouse moves
+                                let input_init = Some(RTCDataChannelInit {
+                                    ordered: Some(false),
+                                    max_retransmits: Some(0),
+                                    ..Default::default()
+                                });
+                                if let Ok(input_dc) = pc.create_data_channel("input", input_init).await {
+                                    *input_dc_slot.lock().await = Some(input_dc.clone());
+                                    let ready_flag = input_dc_ready.clone();
+                                    input_dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                                        if !msg.is_string
+                                            && !msg.data.is_empty()
+                                            && msg.data[0] == INPUT_PKT_READY_ACK
+                                        {
+                                            ready_flag.store(true, Ordering::Release);
+                                        }
+                                        Box::pin(async {})
+                                    }));
+                                    let ready_close = input_dc_ready.clone();
+                                    let islot_close = input_dc_slot.clone();
+                                    input_dc.on_close(Box::new(move || {
+                                        let ready_close = ready_close.clone();
+                                        let islot_close = islot_close.clone();
+                                        Box::pin(async move {
+                                            ready_close.store(false, Ordering::Release);
+                                            *islot_close.lock().await = None;
+                                        })
                                     }));
                                 }
 

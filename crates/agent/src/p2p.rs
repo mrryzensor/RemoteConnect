@@ -35,6 +35,10 @@ const P2P_CHUNK_SIZE: usize = 16 * 1024;
 const P2P_MAX_BUFFERED_BYTES: usize = 192 * 1024;
 const P2P_RESUME_BUFFERED_BYTES: usize = 64 * 1024;
 
+/// Binary packet tags on the unordered/unreliable `"input"` DataChannel.
+pub const INPUT_PKT_MOUSE_MOVE: u8 = 0x10;
+pub const INPUT_PKT_READY_ACK: u8 = 0x11;
+
 pub struct P2pManager {
     session_id: String,
     e2e: Arc<E2eSession>,
@@ -51,22 +55,25 @@ pub struct P2pManager {
     on_control_msg: Arc<dyn Fn(SessionMessage) + Send + Sync>,
     on_media_ready: Arc<dyn Fn() + Send + Sync>,
     on_media_msg: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+    on_fast_mouse_move: Arc<dyn Fn(f64, f64) + Send + Sync>,
 }
 
 impl P2pManager {
     /// Create a P2P manager for a host session.
-    pub fn spawn<F, G, H>(
+    pub fn spawn<F, G, H, M>(
         session_id: String,
         e2e: Arc<E2eSession>,
         ws_out_tx: mpsc::UnboundedSender<WsMessage>,
         on_control_msg: F,
         on_media_ready: G,
         on_media_msg: H,
+        on_fast_mouse_move: M,
     ) -> Arc<Self>
     where
         F: Fn(SessionMessage) + Send + Sync + 'static,
         G: Fn() + Send + Sync + 'static,
         H: Fn(Vec<u8>) + Send + Sync + 'static,
+        M: Fn(f64, f64) + Send + Sync + 'static,
     {
         let (media_tx, mut media_rx) = mpsc::channel::<Vec<u8>>(2);
         let media_dc_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
@@ -181,6 +188,7 @@ impl P2pManager {
             on_control_msg: Arc::new(on_control_msg),
             on_media_ready: Arc::new(on_media_ready),
             on_media_msg: Arc::new(on_media_msg),
+            on_fast_mouse_move: Arc::new(on_fast_mouse_move),
         })
     }
     #[inline]
@@ -339,6 +347,7 @@ impl P2pManager {
             let on_control = self.on_control_msg.clone();
             let on_media_ready = self.on_media_ready.clone();
             let on_media_msg = self.on_media_msg.clone();
+            let on_fast_mouse = self.on_fast_mouse_move.clone();
             let sid = self.session_id.clone();
 
             pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
@@ -350,6 +359,7 @@ impl P2pManager {
                 let on_control = on_control.clone();
                 let on_media_ready = on_media_ready.clone();
                 let on_media_msg = on_media_msg.clone();
+                let on_fast_mouse = on_fast_mouse.clone();
                 let sid = sid.clone();
 
                 Box::pin(async move {
@@ -462,6 +472,47 @@ impl P2pManager {
                                     on_control(smsg);
                                 }
                             })
+                        }));
+                    } else if label == "input" {
+                        // Dedicated unordered/unreliable binary DataChannel for zero-friction,
+                        // zero-head-of-line-blocking mouse movement (9-byte packet, zero JSON).
+                        let dc_open = dc.clone();
+                        let sid_open = sid.clone();
+                        let dc_check = dc.clone();
+                        let sid_check = sid.clone();
+                        dc.on_open(Box::new(move || {
+                            let dc_open = dc_open.clone();
+                            let sid_open = sid_open.clone();
+                            Box::pin(async move {
+                                info!(session_id = %sid_open, "P2P fast binary input DataChannel OPEN");
+                                let _ = dc_open.send(&Bytes::from_static(&[INPUT_PKT_READY_ACK])).await;
+                            })
+                        }));
+                        if dc_check.ready_state() == RTCDataChannelState::Open {
+                            info!(session_id = %sid_check, "P2P fast binary input DataChannel already OPEN on arrival");
+                            let _ = dc_check.send(&Bytes::from_static(&[INPUT_PKT_READY_ACK])).await;
+                        }
+
+                        let on_fast = on_fast_mouse.clone();
+                        dc.on_message(Box::new(move |msg: DataChannelMessage| {
+                            if !msg.is_string && msg.data.len() >= 9 && msg.data[0] == INPUT_PKT_MOUSE_MOVE {
+                                let x = f32::from_be_bytes([
+                                    msg.data[1],
+                                    msg.data[2],
+                                    msg.data[3],
+                                    msg.data[4],
+                                ]) as f64;
+                                let y = f32::from_be_bytes([
+                                    msg.data[5],
+                                    msg.data[6],
+                                    msg.data[7],
+                                    msg.data[8],
+                                ]) as f64;
+                                if x.is_finite() && y.is_finite() {
+                                    on_fast(x, y);
+                                }
+                            }
+                            Box::pin(async {})
                         }));
                     }
                 })

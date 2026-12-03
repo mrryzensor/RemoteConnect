@@ -135,6 +135,7 @@ export function RemoteViewer({
   };
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<RemoteViewerClient | null>(null);
   const lastMoveSentRef = useRef(0);
@@ -175,10 +176,17 @@ export function RemoteViewer({
     };
   };
 
+  const refreshCanvasRect = () => {
+    if (canvasRef.current) {
+      canvasRectRef.current = canvasRef.current.getBoundingClientRect();
+    }
+  };
+
   const applyTransformDom = (z: number, px: number, py: number) => {
     if (canvasWrapRef.current) {
       canvasWrapRef.current.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) scale(${z.toFixed(4)})`;
     }
+    canvasRectRef.current = null;
   };
   const [showSpecialKeys, setShowSpecialKeys] = useState<boolean>(false);
   const [stickyMods, setStickyMods] = useState<{
@@ -236,6 +244,7 @@ export function RemoteViewer({
     const nextH = Math.max(1, Math.floor(vh * ratio));
     const next = { width: nextW, height: nextH };
     fitSizeRef.current = next;
+    canvasRectRef.current = null;
     setFitSize((prev) =>
       prev && prev.width === nextW && prev.height === nextH ? prev : next
     );
@@ -593,6 +602,7 @@ export function RemoteViewer({
       if (hideToolbarTimerRef.current !== null) {
         window.clearTimeout(hideToolbarTimerRef.current);
       }
+      cancelPendingMove();
       if (isTauriEnv()) {
         getCurrentWindow().setFullscreen(false).catch(() => { });
       } else if (document.fullscreenElement) {
@@ -1013,7 +1023,11 @@ export function RemoteViewer({
   };
 
   const getNormalizedCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+    let rect = canvasRectRef.current;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      rect = e.currentTarget.getBoundingClientRect();
+      canvasRectRef.current = rect;
+    }
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     return { x, y };
@@ -1028,21 +1042,25 @@ export function RemoteViewer({
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
   const pendingMoveTimerRef = useRef<number | null>(null);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!permissions.allow_input) return;
-    if (isTouchDevice && touchMode === "cursor") return;
-    if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
-    const { x, y } = getNormalizedCoords(e);
+  const cancelPendingMove = () => {
+    if (pendingMoveTimerRef.current !== null) {
+      window.clearTimeout(pendingMoveTimerRef.current);
+      pendingMoveTimerRef.current = null;
+    }
+    pendingMoveRef.current = null;
+  };
+
+  const scheduleMouseMove = (x: number, y: number) => {
+    const client = clientRef.current;
+    if (!client) return;
+    // 4ms (~250Hz) over dedicated unordered/unreliable UDP binary channel; 6ms fallback on reliable control.
+    const minInterval = client.isFastInputReady() ? 4 : 6;
     const now = performance.now();
     const elapsed = now - lastMoveSentRef.current;
-    if (elapsed >= 8) {
-      if (pendingMoveTimerRef.current !== null) {
-        window.clearTimeout(pendingMoveTimerRef.current);
-        pendingMoveTimerRef.current = null;
-      }
-      pendingMoveRef.current = null;
+    if (elapsed >= minInterval) {
+      cancelPendingMove();
       lastMoveSentRef.current = now;
-      clientRef.current?.sendMouseMove(x, y);
+      client.sendMouseMove(x, y);
     } else {
       // Trailing-edge coalescing: guarantee the exact final resting pixel is always sent
       pendingMoveRef.current = { x, y };
@@ -1055,9 +1073,17 @@ export function RemoteViewer({
             lastMoveSentRef.current = performance.now();
             clientRef.current?.sendMouseMove(pos.x, pos.y);
           }
-        }, Math.max(1, 8 - elapsed));
+        }, Math.max(1, minInterval - elapsed));
       }
     }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!permissions.allow_input) return;
+    if (isTouchDevice && touchMode === "cursor") return;
+    if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
+    const { x, y } = getNormalizedCoords(e);
+    scheduleMouseMove(x, y);
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1067,6 +1093,8 @@ export function RemoteViewer({
     clientRef.current?.resumeAudio();
     stageRef.current?.focus();
     if (!permissions.allow_input) return;
+    cancelPendingMove();
+    refreshCanvasRect();
     const { x, y } = getNormalizedCoords(e);
     clientRef.current?.sendMouseButton(mapMouseButton(e.button), true, x, y);
   };
@@ -1076,6 +1104,7 @@ export function RemoteViewer({
     if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
     e.preventDefault();
     if (!permissions.allow_input) return;
+    cancelPendingMove();
     const { x, y } = getNormalizedCoords(e);
     clientRef.current?.sendMouseButton(mapMouseButton(e.button), false, x, y);
   };
@@ -1304,22 +1333,22 @@ export function RemoteViewer({
       const rawDx = t.clientX - ts.lastX;
       const rawDy = t.clientY - ts.lastY;
       const rawSpeed = Math.hypot(rawDx, rawDy);
-      if (rawSpeed < 0.75) {
-        return; // filter out capacitive digitizer micro-jitter
+      if (rawSpeed < 0.15) {
+        return; // tiny digitizer noise floor without sticky breakaway friction
       }
       ts.lastX = t.clientX;
       ts.lastY = t.clientY;
 
-      // Crisp low-latency EMA smoothing + responsive velocity curve (snappy & stutter-free)
-      ts.smoothDx = ts.smoothDx * 0.22 + rawDx * 0.78;
-      ts.smoothDy = ts.smoothDy * 0.22 + rawDy * 0.78;
+      // Zero-friction direct tracking (ultra-light 8% micro-jitter filter + smooth velocity curve)
+      ts.smoothDx = ts.smoothDx * 0.08 + rawDx * 0.92;
+      ts.smoothDy = ts.smoothDy * 0.08 + rawDy * 0.92;
       const smoothSpeed = Math.hypot(ts.smoothDx, ts.smoothDy);
       const gain =
-        smoothSpeed <= 2.2
-          ? 0.88
+        smoothSpeed <= 1.8
+          ? 0.95
           : smoothSpeed >= 12
-            ? 1.7
-            : 0.88 + ((smoothSpeed - 2.2) / 9.8) * (1.7 - 0.88);
+            ? 1.75
+            : 0.95 + ((smoothSpeed - 1.8) / 10.2) * (1.75 - 0.95);
 
       const baseW =
         fitSizeRef.current?.width ||
@@ -1379,18 +1408,12 @@ export function RemoteViewer({
         }
       }
 
-      const now = performance.now();
-      if (now - lastMoveSentRef.current < 8) return;
-      lastMoveSentRef.current = now;
-      clientRef.current?.sendMouseMove(nx, ny);
+      scheduleMouseMove(nx, ny);
       return;
     }
 
-    const now = performance.now();
-    if (now - lastMoveSentRef.current < 16) return;
-    lastMoveSentRef.current = now;
     const { x, y } = getTouchNorm(t, canvasRef.current);
-    clientRef.current?.sendMouseMove(x, y);
+    scheduleMouseMove(x, y);
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -2609,6 +2632,7 @@ export function RemoteViewer({
               ref={canvasRef}
               className="viewer-canvas"
               style={{ touchAction: "none" }}
+              onMouseEnter={refreshCanvasRect}
               onMouseMove={handleMouseMove}
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}

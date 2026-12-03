@@ -130,6 +130,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         remember_retry_pin: bool,
         last_mouse_sent: Instant,
         last_mouse_pos: (f64, f64),
+        pending_mouse_pos: Option<(f64, f64)>,
         mouse_down: [bool; 3],
         is_fullscreen: bool,
         phone_window_mode: bool,
@@ -524,6 +525,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 remember_retry_pin: true,
                 last_mouse_sent: Instant::now(),
                 last_mouse_pos: (-1.0, -1.0),
+                pending_mouse_pos: None,
                 mouse_down: [false; 3],
                 is_fullscreen: false,
                 phone_window_mode: false,
@@ -650,7 +652,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                                     v.bitrate_kbps,
                                                     idx,
                                                     v.scale,
-                                                    true,
+                                                    false,
                                                 );
                                             }
                                         }
@@ -709,7 +711,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     v.fps = 60;
                                     v.bitrate_kbps = 16000;
                                     v.scale = 1.0;
-                                    v.handle.send_stream_config(60, 16000, v.selected_display, 1.0, true);
+                                    v.handle.send_stream_config(60, 16000, v.selected_display, 1.0, false);
                                 }
 
                                 if ui.button(if v.show_chat { "Ocultar Chat" } else { "Chat" }).clicked() {
@@ -946,10 +948,25 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     let ny = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0) as f64;
                                     let moved = (nx - v.last_mouse_pos.0).abs() > 1e-5
                                         || (ny - v.last_mouse_pos.1).abs() > 1e-5;
-                                    if moved && v.last_mouse_sent.elapsed() >= Duration::from_millis(6) {
-                                        v.last_mouse_sent = Instant::now();
-                                        v.last_mouse_pos = (nx, ny);
-                                        v.handle.send_mouse_move(nx, ny);
+                                    if moved {
+                                        if v.last_mouse_sent.elapsed() >= Duration::from_millis(4) {
+                                            v.last_mouse_sent = Instant::now();
+                                            v.last_mouse_pos = (nx, ny);
+                                            v.pending_mouse_pos = None;
+                                            v.handle.send_mouse_move(nx, ny);
+                                        } else {
+                                            v.pending_mouse_pos = Some((nx, ny));
+                                            ctx.request_repaint_after(Duration::from_millis(4));
+                                        }
+                                    } else if let Some((px, py)) = v.pending_mouse_pos {
+                                        if v.last_mouse_sent.elapsed() >= Duration::from_millis(4) {
+                                            v.last_mouse_sent = Instant::now();
+                                            v.last_mouse_pos = (px, py);
+                                            v.pending_mouse_pos = None;
+                                            v.handle.send_mouse_move(px, py);
+                                        } else {
+                                            ctx.request_repaint_after(Duration::from_millis(4));
+                                        }
                                     }
 
                                     let btns = [
@@ -961,6 +978,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                         let is_down = ctx.input(|i| i.pointer.button_down(eb));
                                         if is_down != v.mouse_down[idx] {
                                             v.mouse_down[idx] = is_down;
+                                            v.pending_mouse_pos = None;
+                                            v.last_mouse_pos = (nx, ny);
                                             v.handle.send_mouse_button(mb, is_down, nx, ny);
                                         }
                                     }
