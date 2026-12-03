@@ -97,6 +97,18 @@ fn default_widget_position() -> String {
 fn default_theme_accent() -> String {
     "#2D398F".into()
 }
+fn default_toast_position() -> String {
+    "top_right".into()
+}
+fn default_toast_opacity() -> u8 {
+    92
+}
+fn default_toast_style() -> String {
+    "glass".into()
+}
+fn default_toast_duration_ms() -> u32 {
+    3500
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPreferences {
@@ -132,6 +144,20 @@ pub struct UserPreferences {
     pub right_click_gesture: String,
     #[serde(default = "default_theme_accent")]
     pub theme_accent: String,
+    #[serde(default = "default_toast_position")]
+    pub toast_position: String,
+    #[serde(default = "default_toast_opacity")]
+    pub toast_opacity: u8,
+    #[serde(default = "default_toast_style")]
+    pub toast_style: String,
+    #[serde(default)]
+    pub toast_bg_color: String,
+    #[serde(default)]
+    pub toast_accent_color: String,
+    #[serde(default)]
+    pub toast_text_color: String,
+    #[serde(default = "default_toast_duration_ms")]
+    pub toast_duration_ms: u32,
 }
 
 impl Default for UserPreferences {
@@ -153,6 +179,13 @@ impl Default for UserPreferences {
             ui_mode: default_ui_mode(),
             right_click_gesture: default_right_click_gesture(),
             theme_accent: default_theme_accent(),
+            toast_position: default_toast_position(),
+            toast_opacity: default_toast_opacity(),
+            toast_style: default_toast_style(),
+            toast_bg_color: String::new(),
+            toast_accent_color: String::new(),
+            toast_text_color: String::new(),
+            toast_duration_ms: default_toast_duration_ms(),
         }
     }
 }
@@ -1697,6 +1730,20 @@ fn update_preferences(
     preferences.default_scale = preferences.default_scale.clamp(0.5, 1.0);
     preferences.widget_border_radius = preferences.widget_border_radius.clamp(0, 24);
     preferences.widget_opacity = preferences.widget_opacity.clamp(35, 100);
+    preferences.toast_opacity = preferences.toast_opacity.clamp(25, 100);
+    preferences.toast_duration_ms = preferences.toast_duration_ms.clamp(1500, 15_000);
+    if !matches!(
+        preferences.toast_position.as_str(),
+        "top_right" | "top_left" | "top_center" | "bottom_right" | "bottom_left" | "bottom_center"
+    ) {
+        preferences.toast_position = default_toast_position();
+    }
+    if !matches!(
+        preferences.toast_style.as_str(),
+        "glass" | "solid" | "bordered" | "minimal"
+    ) {
+        preferences.toast_style = default_toast_style();
+    }
 
     let pos = preferences.widget_position.clone();
     let mut cfg = state.config.lock().unwrap();

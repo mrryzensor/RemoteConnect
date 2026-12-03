@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Bell,
   Check,
   ExternalLink,
   FolderOpen,
@@ -14,8 +15,11 @@ import {
 import {
   DEFAULT_PREFERENCES,
   type AppConfig,
+  type ToastPosition,
+  type ToastStyle,
   type UserPreferences,
 } from "../types";
+import { ToastBanner } from "./ToastBanner";
 import { LOGO_COLOR_PRESETS } from "../lib/themeAccent";
 import {
   createDesktopShortcut,
@@ -38,6 +42,7 @@ interface Props {
   onChangeThemeAccent: (hex: string) => void;
   onToggleAutostart: (next: boolean) => Promise<void>;
   onCheckUpdates: () => Promise<string>;
+  onPreviewToast?: (prefs: UserPreferences) => void;
   onSavePreferences: (prefs: UserPreferences) => Promise<void>;
   onSaveServer: (
     serverUrl: string,
@@ -59,6 +64,7 @@ export function SettingsModal({
   onChangeThemeAccent,
   onToggleAutostart,
   onCheckUpdates,
+  onPreviewToast,
   onSavePreferences,
   onSaveServer,
   onClose,
@@ -572,6 +578,242 @@ export function SettingsModal({
                     Personalizado
                   </label>
                 </div>
+              </div>
+            </div>
+
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <Bell size={14} color="var(--accent)" />
+                    Notificaciones (Toasts)
+                  </strong>
+                  <div className="toggle-desc">
+                    Personaliza posición, estilo de tarjeta, transparencia, colores y duración
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {onPreviewToast && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onPreviewToast(prefs)}
+                    >
+                      Probar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    title="Restablecer valores predeterminados de notificaciones"
+                    onClick={() =>
+                      setPrefs((p) => ({
+                        ...p,
+                        toast_position: DEFAULT_PREFERENCES.toast_position,
+                        toast_opacity: DEFAULT_PREFERENCES.toast_opacity,
+                        toast_style: DEFAULT_PREFERENCES.toast_style,
+                        toast_bg_color: DEFAULT_PREFERENCES.toast_bg_color,
+                        toast_accent_color: DEFAULT_PREFERENCES.toast_accent_color,
+                        toast_text_color: DEFAULT_PREFERENCES.toast_text_color,
+                        toast_duration_ms: DEFAULT_PREFERENCES.toast_duration_ms,
+                      }))
+                    }
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Live preview */}
+              <div
+                style={{
+                  padding: "14px 12px",
+                  borderRadius: 10,
+                  background:
+                    theme === "dark"
+                      ? "radial-gradient(circle at top right, rgba(99,102,241,0.18), rgba(15,23,42,0.72))"
+                      : "radial-gradient(circle at top right, rgba(45,57,143,0.12), rgba(226,232,240,0.75))",
+                  border: "1px dashed var(--border-strong)",
+                  display: "flex",
+                  justifyContent: "center",
+                }}
+              >
+                <ToastBanner
+                  message="Vista previa: Conexión directa P2P activa"
+                  preferences={prefs}
+                  theme={theme}
+                  preview
+                />
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                  gap: 10,
+                }}
+              >
+                <div className="field">
+                  <label>Posición en pantalla</label>
+                  <select
+                    value={prefs.toast_position || "top_right"}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        toast_position: e.target.value as ToastPosition,
+                      }))
+                    }
+                  >
+                    <option value="top_right">Arriba a la derecha (predeterminado)</option>
+                    <option value="top_left">Arriba a la izquierda</option>
+                    <option value="top_center">Arriba al centro</option>
+                    <option value="bottom_right">Abajo a la derecha</option>
+                    <option value="bottom_left">Abajo a la izquierda</option>
+                    <option value="bottom_center">Abajo al centro</option>
+                  </select>
+                </div>
+
+                <div className="field">
+                  <label>Estilo de notificación</label>
+                  <select
+                    value={prefs.toast_style || "glass"}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        toast_style: e.target.value as ToastStyle,
+                      }))
+                    }
+                  >
+                    <option value="glass">Cristal (Glassmorphism)</option>
+                    <option value="solid">Tarjeta sólida</option>
+                    <option value="bordered">Borde luminoso</option>
+                    <option value="minimal">Cápsula minimalista</option>
+                  </select>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                  gap: 10,
+                }}
+              >
+                <div className="field">
+                  <label>
+                    Opacidad / transparencia ({prefs.toast_opacity ?? 92}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={25}
+                    max={100}
+                    step={1}
+                    value={prefs.toast_opacity ?? 92}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        toast_opacity: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="field">
+                  <label>
+                    Duración ({((prefs.toast_duration_ms ?? 3500) / 1000).toFixed(1)} s)
+                  </label>
+                  <input
+                    type="range"
+                    min={1500}
+                    max={15000}
+                    step={500}
+                    value={prefs.toast_duration_ms ?? 3500}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        toast_duration_ms: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                {(
+                  [
+                    {
+                      key: "toast_bg_color",
+                      label: "Fondo",
+                      fallback: theme === "light" ? "#FFFFFF" : "#10162B",
+                    },
+                    {
+                      key: "toast_accent_color",
+                      label: "Acento",
+                      fallback: (prefs.theme_accent || themeAccent || "#2D398F").toUpperCase(),
+                    },
+                    {
+                      key: "toast_text_color",
+                      label: "Texto",
+                      fallback: theme === "light" ? "#0F172A" : "#F8FAFC",
+                    },
+                  ] as const
+                ).map((item) => {
+                  const val = prefs[item.key] || "";
+                  return (
+                    <div
+                      key={item.key}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "5px 9px",
+                        borderRadius: 9,
+                        background: "var(--bg-input)",
+                        border: "1px solid var(--border)",
+                        fontSize: 12,
+                      }}
+                    >
+                      <input
+                        type="color"
+                        value={val || item.fallback}
+                        onChange={(e) =>
+                          setPrefs((p) => ({
+                            ...p,
+                            [item.key]: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        style={{
+                          width: 18,
+                          height: 18,
+                          border: "none",
+                          padding: 0,
+                          background: "transparent",
+                          cursor: "pointer",
+                        }}
+                      />
+                      <span style={{ fontWeight: 600 }}>{item.label}</span>
+                      {val ? (
+                        <button
+                          type="button"
+                          onClick={() => setPrefs((p) => ({ ...p, [item.key]: "" }))}
+                          title="Volver a color automático"
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "var(--text-muted)",
+                            cursor: "pointer",
+                            padding: "0 2px",
+                            fontSize: 11,
+                          }}
+                        >
+                          Auto
+                        </button>
+                      ) : (
+                        <span style={{ color: "var(--text-muted)", fontSize: 11 }}>Auto</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

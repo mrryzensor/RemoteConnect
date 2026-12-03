@@ -62,6 +62,7 @@ import {
 import { RemoteViewerClient } from "../lib/viewerClient";
 import { BackstageModal, type BackstageTerminalEntry } from "./BackstageModal";
 import { FileTransferModal } from "./FileTransferModal";
+import { ToastBanner, resolveToastDuration } from "./ToastBanner";
 
 interface AndroidRecorderBridge {
   startRecording: (fileName: string, mimeType: string) => string;
@@ -317,6 +318,9 @@ export function RemoteViewer({
   // Remote Ctrl+C copied files notification
   const [remoteCopiedFiles, setRemoteCopiedFiles] = useState<ClipboardFileInfo[]>([]);
   const [viewerToast, setViewerToast] = useState<string | null>(null);
+  const viewerToastTimerRef = useRef<number | null>(null);
+  const toastPrefsRef = useRef<UserPreferences>(effectivePrefs);
+  toastPrefsRef.current = effectivePrefs;
 
   // File manager state
   const [showFiles, setShowFiles] = useState(false);
@@ -341,8 +345,16 @@ export function RemoteViewer({
   onSaveMacRef.current = onSaveMac;
 
   const flashToast = (msg: string) => {
+    if (viewerToastTimerRef.current !== null) {
+      window.clearTimeout(viewerToastTimerRef.current);
+      viewerToastTimerRef.current = null;
+    }
     setViewerToast(msg);
-    window.setTimeout(() => setViewerToast(null), 4000);
+    const duration = resolveToastDuration(toastPrefsRef.current);
+    viewerToastTimerRef.current = window.setTimeout(() => {
+      viewerToastTimerRef.current = null;
+      setViewerToast(null);
+    }, duration);
   };
 
   useEffect(() => {
@@ -601,6 +613,9 @@ export function RemoteViewer({
       }
       if (hideToolbarTimerRef.current !== null) {
         window.clearTimeout(hideToolbarTimerRef.current);
+      }
+      if (viewerToastTimerRef.current !== null) {
+        window.clearTimeout(viewerToastTimerRef.current);
       }
       cancelPendingMove();
       if (isTauriEnv()) {
@@ -3181,7 +3196,20 @@ export function RemoteViewer({
         />
       )}
 
-      {viewerToast && <div className="toast">{viewerToast}</div>}
+      {viewerToast && (
+        <ToastBanner
+          message={viewerToast}
+          preferences={effectivePrefs}
+          theme={theme}
+          onDismiss={() => {
+            if (viewerToastTimerRef.current !== null) {
+              window.clearTimeout(viewerToastTimerRef.current);
+              viewerToastTimerRef.current = null;
+            }
+            setViewerToast(null);
+          }}
+        />
+      )}
     </div>
   );
 }

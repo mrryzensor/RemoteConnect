@@ -57,6 +57,16 @@ export interface BackstageExecResult {
   exit_code: number;
 }
 
+export type ToastPosition =
+  | "top_right"
+  | "top_left"
+  | "top_center"
+  | "bottom_right"
+  | "bottom_left"
+  | "bottom_center";
+
+export type ToastStyle = "glass" | "solid" | "bordered" | "minimal";
+
 export interface UserPreferences {
   recordings_dir: string;
   minimize_to_tray: boolean;
@@ -74,6 +84,13 @@ export interface UserPreferences {
   ui_mode: "auto" | "webview" | "native";
   right_click_gesture: "long_press" | "two_finger_tap";
   theme_accent: string;
+  toast_position: ToastPosition;
+  toast_opacity: number;
+  toast_style: ToastStyle;
+  toast_bg_color: string;
+  toast_accent_color: string;
+  toast_text_color: string;
+  toast_duration_ms: number;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -93,6 +110,13 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   ui_mode: "auto",
   right_click_gesture: "long_press",
   theme_accent: "#2D398F",
+  toast_position: "top_right",
+  toast_opacity: 92,
+  toast_style: "glass",
+  toast_bg_color: "",
+  toast_accent_color: "",
+  toast_text_color: "",
+  toast_duration_ms: 3500,
 };
 
 export interface AppConfig {

@@ -55,7 +55,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         }
     }
 
-    fn parse_hex_color(hex: &str) -> [u8; 3] {
+    fn parse_hex_color_opt(hex: &str) -> Option<[u8; 3]> {
         let s = hex.trim().trim_start_matches('#');
         if s.len() == 6 {
             if let (Ok(r), Ok(g), Ok(b)) = (
@@ -63,10 +63,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 u8::from_str_radix(&s[2..4], 16),
                 u8::from_str_radix(&s[4..6], 16),
             ) {
-                return [r, g, b];
+                return Some([r, g, b]);
             }
         }
-        [0x2D, 0x39, 0x8F] // Azul marino predeterminado del logo
+        None
+    }
+
+    fn parse_hex_color(hex: &str) -> [u8; 3] {
+        parse_hex_color_opt(hex).unwrap_or([0x2D, 0x39, 0x8F]) // Azul marino predeterminado del logo
     }
 
     fn contrast_text_for(rgb: [u8; 3]) -> Color32 {
@@ -373,8 +377,9 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         }
 
         fn notify(&self, msg: impl Into<String>) {
+            let dur = Duration::from_millis(self.cfg.preferences.toast_duration_ms.clamp(1500, 15_000) as u64);
             if let Ok(mut st) = self.shared.lock() {
-                st.toast = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+                st.toast = Some((msg.into(), Instant::now() + dur));
             }
         }
 
@@ -2180,6 +2185,119 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     }
                                 });
                                 ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Notificaciones (Toasts):").strong().size(12.5));
+                                    if ui.button("Probar").clicked() {
+                                        let dur = Duration::from_millis(
+                                            self.prefs_draft.toast_duration_ms.clamp(1500, 15_000) as u64,
+                                        );
+                                        if let Ok(mut st) = self.shared.lock() {
+                                            st.toast = Some((
+                                                "Notificación de prueba • RemoteConnect".into(),
+                                                Instant::now() + dur,
+                                            ));
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label("Posición:");
+                                    let pos_lbl = match self.prefs_draft.toast_position.as_str() {
+                                        "top_left" => "Arriba izquierda",
+                                        "top_center" => "Arriba centro",
+                                        "bottom_right" => "Abajo derecha",
+                                        "bottom_left" => "Abajo izquierda",
+                                        "bottom_center" => "Abajo centro",
+                                        _ => "Arriba derecha",
+                                    };
+                                    egui::ComboBox::from_id_salt("toast_pos_cb")
+                                        .selected_text(pos_lbl)
+                                        .show_ui(ui, |ui| {
+                                            for (val, lbl) in [
+                                                ("top_right", "Arriba derecha"),
+                                                ("top_left", "Arriba izquierda"),
+                                                ("top_center", "Arriba centro"),
+                                                ("bottom_right", "Abajo derecha"),
+                                                ("bottom_left", "Abajo izquierda"),
+                                                ("bottom_center", "Abajo centro"),
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut self.prefs_draft.toast_position,
+                                                    val.into(),
+                                                    lbl,
+                                                );
+                                            }
+                                        });
+                                    ui.label("Estilo:");
+                                    let sty_lbl = match self.prefs_draft.toast_style.as_str() {
+                                        "solid" => "Sólido",
+                                        "bordered" => "Borde luminoso",
+                                        "minimal" => "Minimalista",
+                                        _ => "Cristal",
+                                    };
+                                    egui::ComboBox::from_id_salt("toast_style_cb")
+                                        .selected_text(sty_lbl)
+                                        .show_ui(ui, |ui| {
+                                            for (val, lbl) in [
+                                                ("glass", "Cristal"),
+                                                ("solid", "Sólido"),
+                                                ("bordered", "Borde luminoso"),
+                                                ("minimal", "Minimalista"),
+                                            ] {
+                                                ui.selectable_value(
+                                                    &mut self.prefs_draft.toast_style,
+                                                    val.into(),
+                                                    lbl,
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.add(
+                                    egui::Slider::new(&mut self.prefs_draft.toast_opacity, 25..=100)
+                                        .text("Opacidad del toast (%)"),
+                                );
+                                let mut dur_secs =
+                                    (self.prefs_draft.toast_duration_ms.clamp(1500, 15_000) as f32) / 1000.0;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut dur_secs, 1.5..=15.0)
+                                            .step_by(0.5)
+                                            .text("Duración (s)"),
+                                    )
+                                    .changed()
+                                {
+                                    self.prefs_draft.toast_duration_ms = (dur_secs * 1000.0).round() as u32;
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.label("Fondo:");
+                                    let mut bg_rgb = parse_hex_color_opt(&self.prefs_draft.toast_bg_color)
+                                        .unwrap_or(if self.dark_mode { [16, 22, 43] } else { [255, 255, 255] });
+                                    if ui.color_edit_button_srgb(&mut bg_rgb).changed() {
+                                        self.prefs_draft.toast_bg_color =
+                                            format!("#{:02X}{:02X}{:02X}", bg_rgb[0], bg_rgb[1], bg_rgb[2]);
+                                    }
+                                    ui.label("Acento:");
+                                    let mut ac_rgb = parse_hex_color_opt(&self.prefs_draft.toast_accent_color)
+                                        .unwrap_or_else(|| parse_hex_color(&self.prefs_draft.theme_accent));
+                                    if ui.color_edit_button_srgb(&mut ac_rgb).changed() {
+                                        self.prefs_draft.toast_accent_color =
+                                            format!("#{:02X}{:02X}{:02X}", ac_rgb[0], ac_rgb[1], ac_rgb[2]);
+                                    }
+                                    ui.label("Texto:");
+                                    let mut tx_rgb = parse_hex_color_opt(&self.prefs_draft.toast_text_color)
+                                        .unwrap_or(if self.dark_mode { [248, 250, 252] } else { [15, 23, 42] });
+                                    if ui.color_edit_button_srgb(&mut tx_rgb).changed() {
+                                        self.prefs_draft.toast_text_color =
+                                            format!("#{:02X}{:02X}{:02X}", tx_rgb[0], tx_rgb[1], tx_rgb[2]);
+                                    }
+                                    if ui.button("Auto").clicked() {
+                                        self.prefs_draft.toast_bg_color.clear();
+                                        self.prefs_draft.toast_accent_color.clear();
+                                        self.prefs_draft.toast_text_color.clear();
+                                    }
+                                });
+                                ui.add_space(6.0);
                                 if !shortcut::exists() {
                                     if ui
                                         .button("➕ Crear acceso directo en el Escritorio")
@@ -2491,18 +2609,48 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 }
             }
 
-            // Toast notification
+            // Toast notification (configurable position, transparency, style, colors & duration)
             if let Some(msg) = toast {
+                let tp = if self.show_settings {
+                    &self.prefs_draft
+                } else {
+                    &self.cfg.preferences
+                };
+                let (anchor, offset) = match tp.toast_position.as_str() {
+                    "top_left" => (egui::Align2::LEFT_TOP, [18.0, 18.0]),
+                    "top_center" => (egui::Align2::CENTER_TOP, [0.0, 18.0]),
+                    "bottom_right" => (egui::Align2::RIGHT_BOTTOM, [-18.0, -18.0]),
+                    "bottom_left" => (egui::Align2::LEFT_BOTTOM, [18.0, -18.0]),
+                    "bottom_center" => (egui::Align2::CENTER_BOTTOM, [0.0, -18.0]),
+                    _ => (egui::Align2::RIGHT_TOP, [-18.0, 18.0]),
+                };
+                let alpha = (((tp.toast_opacity.clamp(25, 100) as f32) / 100.0) * 255.0).round() as u8;
+                let bg_rgb = parse_hex_color_opt(&tp.toast_bg_color)
+                    .unwrap_or([sidebar_bg.r(), sidebar_bg.g(), sidebar_bg.b()]);
+                let bg_fill = Color32::from_rgba_unmultiplied(bg_rgb[0], bg_rgb[1], bg_rgb[2], alpha);
+                let toast_accent = parse_hex_color_opt(&tp.toast_accent_color)
+                    .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+                    .unwrap_or(accent);
+                let toast_fg = parse_hex_color_opt(&tp.toast_text_color)
+                    .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+                    .unwrap_or_else(|| contrast_text_for(bg_rgb));
+                let (radius, stroke_w, margin) = match tp.toast_style.as_str() {
+                    "minimal" => (20u8, 1.0f32, Margin::symmetric(14, 7)),
+                    "bordered" => (12u8, 1.8f32, Margin::symmetric(14, 10)),
+                    "solid" => (8u8, 1.2f32, Margin::symmetric(14, 10)),
+                    _ => (12u8, 1.0f32, Margin::symmetric(14, 10)),
+                };
                 egui::Area::new(egui::Id::new("rc_toast"))
-                    .anchor(egui::Align2::RIGHT_BOTTOM, [-18.0, -18.0])
+                    .anchor(anchor, offset)
+                    .order(egui::Order::Tooltip)
                     .show(ctx, |ui| {
                         Frame::new()
-                            .fill(sidebar_bg)
-                            .stroke(Stroke::new(1.0, accent))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::symmetric(14, 10))
+                            .fill(bg_fill)
+                            .stroke(Stroke::new(stroke_w, toast_accent))
+                            .corner_radius(CornerRadius::same(radius))
+                            .inner_margin(margin)
                             .show(ui, |ui| {
-                                ui.label(RichText::new(msg).size(12.5).strong());
+                                ui.label(RichText::new(msg).size(12.5).strong().color(toast_fg));
                             });
                     });
             }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Clipboard,
@@ -34,6 +34,7 @@ import {
   type IncomingApproval,
   type SavedDevice,
   type SessionPermissions,
+  type UserPreferences,
 } from "./types";
 import {
   checkLatestRelease,
@@ -62,6 +63,7 @@ import { ApprovalModal } from "./components/ApprovalModal";
 import { HostSessionWidget } from "./components/HostSessionWidget";
 import { RemoteViewer } from "./components/RemoteViewer";
 import { SettingsModal } from "./components/SettingsModal";
+import { ToastBanner, resolveToastDuration } from "./components/ToastBanner";
 import { applyAccentTheme, DEFAULT_THEME_ACCENT } from "./lib/themeAccent";
 
 interface ActiveViewerSession {
@@ -158,6 +160,10 @@ function MainApp() {
   const [newDevMac, setNewDevMac] = useState("");
 
   const [toast, setToast] = useState<string | null>(null);
+  const [toastPreviewPrefs, setToastPreviewPrefs] = useState<UserPreferences | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const configPrefsRef = useRef<UserPreferences | undefined>(undefined);
+  configPrefsRef.current = config?.preferences;
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null);
   const [androidUpdateUrl, setAndroidUpdateUrl] = useState<string | null>(null);
   const [androidDownloadState, setAndroidDownloadState] = useState<
@@ -238,9 +244,19 @@ function MainApp() {
 
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
-  const notify = (msg: string) => {
+  const notify = (msg: string, overridePrefs?: UserPreferences) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastPreviewPrefs(overridePrefs ?? null);
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3500);
+    const duration = resolveToastDuration(overridePrefs ?? configPrefsRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+      setToastPreviewPrefs(null);
+    }, duration);
   };
 
   const copyWithFeedback = (text: string, field: "id" | "pin", label: string) => {
@@ -1419,6 +1435,9 @@ function MainApp() {
             onToggleTheme={toggleTheme}
             onChangeThemeAccent={(hex) => setThemeAccent(hex)}
             onCheckUpdates={() => checkAndAutoUpdate(true)}
+            onPreviewToast={(draftPrefs) =>
+              notify("Notificación de prueba • RemoteConnect", draftPrefs)
+            }
             onToggleAutostart={async (next) => {
               try {
                 const res = await setAutostart(next);
@@ -1861,7 +1880,21 @@ function MainApp() {
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <ToastBanner
+          message={toast}
+          preferences={toastPreviewPrefs ?? config.preferences}
+          theme={theme}
+          onDismiss={() => {
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current);
+              toastTimerRef.current = null;
+            }
+            setToast(null);
+            setToastPreviewPrefs(null);
+          }}
+        />
+      )}
     </div>
   );
 }
