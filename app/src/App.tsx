@@ -167,12 +167,8 @@ function MainApp() {
   const [androidDownloadErr, setAndroidDownloadErr] = useState<string | null>(null);
   const [androidHostSharing, setAndroidHostSharing] = useState<boolean>(false);
   const [androidA11yEnabled, setAndroidA11yEnabled] = useState<boolean>(false);
+  const [showA11yDisclosure, setShowA11yDisclosure] = useState<boolean>(false);
   const [appVersion, setAppVersion] = useState<string>("0.1.29");
-
-  useEffect(() => {
-    (window as unknown as { __remoteConnectMandatoryUpdate?: boolean }).__remoteConnectMandatoryUpdate =
-      Boolean(androidUpdateUrl);
-  }, [androidUpdateUrl]);
 
   useEffect(() => {
     const w = window as unknown as {
@@ -724,11 +720,19 @@ function MainApp() {
               </div>
               {androidUpdateUrl && (
                 <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10 }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setUpdatingStatus(null);
+                      setAndroidUpdateUrl(null);
+                    }}
+                  >
+                    Cerrar
+                  </button>
                   {androidDownloadState === "ready" ? (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      style={{ width: "100%" }}
                       onClick={() => {
                         const bridge = (
                           window as unknown as {
@@ -742,13 +746,12 @@ function MainApp() {
                         }
                       }}
                     >
-                      Instalar actualización ahora
+                      Instalar APK ahora
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      style={{ width: "100%" }}
                       disabled={androidDownloadState === "downloading"}
                       onClick={() => {
                         const bridge = (
@@ -1004,19 +1007,31 @@ function MainApp() {
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary btn-sm"
+                      className={`btn btn-sm ${androidA11yEnabled ? "btn-danger" : "btn-secondary"}`}
                       style={{ width: "100%" }}
                       onClick={() => {
                         const hostBridge = (
                           window as unknown as {
-                            AndroidHost?: { openAccessibilitySettings?: () => void };
+                            AndroidHost?: {
+                              openAccessibilitySettings?: () => void;
+                              disableAccessibility?: () => boolean;
+                            };
                           }
                         ).AndroidHost;
-                        hostBridge?.openAccessibilitySettings?.();
+                        if (androidA11yEnabled) {
+                          if (hostBridge?.disableAccessibility?.()) {
+                            setAndroidA11yEnabled(false);
+                            notify("Servicio de Accesibilidad desactivado");
+                          } else {
+                            hostBridge?.openAccessibilitySettings?.();
+                          }
+                        } else {
+                          setShowA11yDisclosure(true);
+                        }
                       }}
                     >
                       {androidA11yEnabled
-                        ? "✓ Control táctil (Accesibilidad) activo"
+                        ? "Desactivar control táctil (Accesibilidad)"
                         : "Habilitar control táctil (Accesibilidad)"}
                     </button>
                   </div>
@@ -1780,6 +1795,70 @@ function MainApp() {
             await respondIncomingRequest(sid, ok, perms);
           }}
         />
+      )}
+
+      {/* Android Prominent Disclosure Modal for AccessibilityService (Play Policy & Banking safety) */}
+      {showA11yDisclosure && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowA11yDisclosure(false);
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>
+                <Lock size={17} color="var(--accent)" />
+                Uso del Servicio de Accesibilidad
+              </h3>
+              <button className="icon-btn" onClick={() => setShowA11yDisclosure(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 10 }}>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: "var(--text-primary)" }}>RemoteConnect</strong> utiliza la API{" "}
+                <code>AccessibilityService</code> de Android (<em>RemoteConnect Control Remoto</em>)
+                únicamente para permitirte controlar este dispositivo de forma remota:
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+                <li>Ejecutar toques, deslizamientos y gestos enviados por ti desde otro equipo.</li>
+                <li>Escribir texto en el campo enfocado durante una sesión remota activa.</li>
+                <li>Ejecutar acciones de navegación (Atrás / Inicio) cuando lo solicitas.</li>
+              </ul>
+              <p style={{ margin: 0 }}>
+                <strong style={{ color: "var(--text-primary)" }}>Privacidad y apps bancarias:</strong>{" "}
+                RemoteConnect <strong>no</strong> recopila ni transmite datos de tu pantalla mediante Accesibilidad y{" "}
+                <strong>desactiva automáticamente el servicio al detener la compartición de pantalla</strong>{" "}
+                para evitar conflictos con apps bancarias.
+              </p>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowA11yDisclosure(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setShowA11yDisclosure(false);
+                  const hostBridge = (
+                    window as unknown as {
+                      AndroidHost?: { openAccessibilitySettings?: () => void };
+                    }
+                  ).AndroidHost;
+                  hostBridge?.openAccessibilitySettings?.();
+                }}
+              >
+                Entendido, ir a Ajustes
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && <div className="toast">{toast}</div>}

@@ -18,6 +18,23 @@ class RemoteControlAccessibilityService : AccessibilityService() {
   companion object {
     @Volatile
     var instance: RemoteControlAccessibilityService? = null
+
+    /** Automatically disables this Accessibility Service (API 24+) when remote session ends
+     *  so banking and security-sensitive apps never see an idle Accessibility Service running. */
+    fun disableIfRunning(): Boolean {
+      val svc = instance ?: return false
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          svc.disableSelf()
+          instance = null
+          true
+        } else {
+          false
+        }
+      } catch (_: Exception) {
+        false
+      }
+    }
   }
 
   private var isLeftDown = false

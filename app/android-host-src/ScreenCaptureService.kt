@@ -308,6 +308,8 @@ class ScreenCaptureService : Service() {
     } catch (_: Exception) {}
     projectionCallback = null
     try { mediaProjection?.stop() } catch (_: Exception) {}
+    // Auto-disable Accessibility Service when screen sharing finishes (avoids banking app blocks)
+    RemoteControlAccessibilityService.disableIfRunning()
     super.onDestroy()
   }
 }

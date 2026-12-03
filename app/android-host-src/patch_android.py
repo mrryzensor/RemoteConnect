@@ -11,11 +11,24 @@ def main() -> None:
     xml_dir = android_main / "res/xml"
     xml_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy accessibility config XML
+    # 1. Copy accessibility config XML & ensure dedicated description in strings.xml
     (xml_dir / "accessibility_service_config.xml").write_text(
         (src_dir / "accessibility_service_config.xml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    strings_path = android_main / "res/values/strings.xml"
+    if strings_path.exists():
+        strings_xml = strings_path.read_text(encoding="utf-8")
+        if "accessibility_service_description" not in strings_xml:
+            desc_entry = (
+                '    <string name="accessibility_service_description">'
+                "Permite ejecutar toques, gestos y escritura enviados por ti durante una sesión "
+                "remota activa en RemoteConnect. No recopila datos ni se ejecuta en segundo plano "
+                "al finalizar la sesión."
+                "</string>\n</resources>"
+            )
+            strings_xml = strings_xml.replace("</resources>", desc_entry, 1)
+            strings_path.write_text(strings_xml, encoding="utf-8")
 
     # 2. Patch AndroidManifest.xml with permissions & services
     manifest = manifest_path.read_text(encoding="utf-8")
@@ -249,34 +262,24 @@ class MainActivity : TauriActivity() {{
           onBackPressedDispatcher.onBackPressed()
           return
         }}
-        wv.evaluateJavascript("Boolean(window.__remoteConnectMandatoryUpdate)") {{ mustUpdate ->
-          if (mustUpdate == "true") {{
-            Toast.makeText(
-              this@MainActivity,
-              "Actualización obligatoria: descarga e instala para continuar",
-              Toast.LENGTH_SHORT
-            ).show()
-            return@evaluateJavascript
-          }}
-          wv.evaluateJavascript("Boolean(window.__remoteConnectInViewer)") {{ res ->
-            if (res == "true") {{
-              val now = System.currentTimeMillis()
-              if (now - lastBackPressMs <= 1800L) {{
-                lastBackPressMs = 0L
-                wv.evaluateJavascript("window.__onAndroidDoubleBack && window.__onAndroidDoubleBack()", null)
-              }} else {{
-                lastBackPressMs = now
-                Toast.makeText(
-                  this@MainActivity,
-                  "Presiona atrás nuevamente para volver al panel",
-                  Toast.LENGTH_SHORT
-                ).show()
-              }}
+        wv.evaluateJavascript("Boolean(window.__remoteConnectInViewer)") {{ res ->
+          if (res == "true") {{
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressMs <= 1800L) {{
+              lastBackPressMs = 0L
+              wv.evaluateJavascript("window.__onAndroidDoubleBack && window.__onAndroidDoubleBack()", null)
             }} else {{
-              isEnabled = false
-              onBackPressedDispatcher.onBackPressed()
-              isEnabled = true
+              lastBackPressMs = now
+              Toast.makeText(
+                this@MainActivity,
+                "Presiona atrás nuevamente para volver al panel",
+                Toast.LENGTH_SHORT
+              ).show()
             }}
+          }} else {{
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            isEnabled = true
           }}
         }}
       }}
@@ -331,8 +334,24 @@ class MainActivity : TauriActivity() {{
           action = ScreenCaptureService.ACTION_STOP
         }}
         startService(svcIntent)
+        RemoteControlAccessibilityService.disableIfRunning()
         evalJs("window.__onAndroidHostStatus && window.__onAndroidHostStatus(false)")
       }}
+    }}
+
+    @JavascriptInterface
+    fun disableAccessibility(): Boolean {{
+      val ok = RemoteControlAccessibilityService.disableIfRunning()
+      if (ok) {{
+        runOnUiThread {{
+          Toast.makeText(
+            this@MainActivity,
+            "Servicio de Accesibilidad desactivado",
+            Toast.LENGTH_SHORT
+          ).show()
+        }}
+      }}
+      return ok
     }}
 
     @JavascriptInterface
