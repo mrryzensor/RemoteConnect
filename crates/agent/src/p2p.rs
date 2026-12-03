@@ -31,9 +31,9 @@ use crate::send_encrypted_session_msg;
 
 /// Safe chunk payload size for SCTP DataChannels over Internet UDP (lowers retransmit stalls).
 const P2P_CHUNK_SIZE: usize = 16 * 1024;
-/// Maximum SCTP send buffer before backpressure kicks in (headroom for 16-20 Mbps LAN keyframes).
-const P2P_MAX_BUFFERED_BYTES: usize = 384 * 1024;
-const P2P_RESUME_BUFFERED_BYTES: usize = 160 * 1024;
+/// Tight SCTP send buffer ceiling so queues never accumulate multi-frame latency!
+const P2P_MAX_BUFFERED_BYTES: usize = 192 * 1024;
+const P2P_RESUME_BUFFERED_BYTES: usize = 64 * 1024;
 
 pub struct P2pManager {
     session_id: String,
@@ -96,8 +96,8 @@ impl P2pManager {
                         continue;
                     };
 
-                    // Strict SCTP backpressure: never let SCTP queue build multi-second latency!
-                    let is_audio = matches!(raw_packet.first().copied(), Some(0x02 | 0x05));
+                    // Strict SCTP backpressure: never let SCTP queue build multi-frame latency!
+                    let is_audio = matches!(raw_packet.first().copied(), Some(0x02 | 0x05 | 0x06 | 0x07));
                     let mut buffered = dc.buffered_amount().await;
                     if is_audio && buffered > P2P_RESUME_BUFFERED_BYTES {
                         // Drop audio chunk under congestion so video & mouse stay ultra-responsive
@@ -108,9 +108,9 @@ impl P2pManager {
                         let wait_start = std::time::Instant::now();
                         while buffered > P2P_RESUME_BUFFERED_BYTES
                             && media_ready_for_pump.load(Ordering::Relaxed)
-                            && wait_start.elapsed() < std::time::Duration::from_millis(250)
+                            && wait_start.elapsed() < std::time::Duration::from_millis(80)
                         {
-                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                             buffered = dc.buffered_amount().await;
                         }
                         congested_for_pump.store(false, Ordering::Release);
@@ -153,9 +153,9 @@ impl P2pManager {
                             let drain_start = std::time::Instant::now();
                             while post_buf > P2P_RESUME_BUFFERED_BYTES
                                 && media_ready_for_pump.load(Ordering::Relaxed)
-                                && drain_start.elapsed() < std::time::Duration::from_millis(300)
+                                && drain_start.elapsed() < std::time::Duration::from_millis(90)
                             {
-                                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                                 post_buf = dc.buffered_amount().await;
                             }
                         }

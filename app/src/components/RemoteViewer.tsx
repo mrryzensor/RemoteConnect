@@ -395,7 +395,7 @@ export function RemoteViewer({
           effectivePrefs.default_bitrate_kbps,
           0,
           effectivePrefs.default_scale,
-          !isTouchDevice || touchMode === "cursor"
+          isTouchDevice && touchMode === "cursor"
         );
       },
       onVideoFrame: (frame: VideoFrame) => {
@@ -415,11 +415,13 @@ export function RemoteViewer({
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
+            desynchronized: true,
           });
         }
         if (!canvasCtxRef.current) {
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
+            desynchronized: true,
           });
         }
         canvasCtxRef.current?.drawImage(frame, 0, 0, w, h);
@@ -440,11 +442,13 @@ export function RemoteViewer({
           recomputeFitSize();
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
+            desynchronized: true,
           });
         }
         if (!canvasCtxRef.current) {
           canvasCtxRef.current = canvas.getContext("2d", {
             alpha: false,
+            desynchronized: true,
           });
         }
         canvasCtxRef.current?.drawImage(bitmap, 0, 0);
@@ -458,19 +462,19 @@ export function RemoteViewer({
         const lan = Boolean(isLan);
         setIsLanP2p(mode === "p2p" && lan);
         if (mode === "p2p" && lan && !userAdjustedQualityRef.current) {
-          // Red local (LAN): activar 60 FPS + calidad Ultra (16 Mbps, escala 100%) por defecto
+          // Red local (LAN): 60 FPS + 8 Mbps con control de tasa estricto (fluidez máxima sin bufferbloat)
           const lanFps = 60;
           setFps(lanFps);
-          setBitrateKbps(16000);
+          setBitrateKbps(8000);
           setScale(1.0);
           clientRef.current?.sendStreamConfig(
             lanFps,
-            16000,
+            8000,
             0,
             1.0,
-            !isTouchDevice || touchMode === "cursor"
+            isTouchDevice && touchMode === "cursor"
           );
-          flashToast("Red local (LAN) detectada — Ultra 60 FPS (16 Mbps) activado");
+          flashToast("Red local (LAN) detectada — 60 FPS fluido (8 Mbps) activado");
         } else if (mode === "p2p" && !lan) {
           flashToast("Conexión directa P2P activa (latencia mínima)");
         }
@@ -998,7 +1002,7 @@ export function RemoteViewer({
     setSelectedDisplay(nextDisplay);
     setScale(nextScale);
     const cursorFlag =
-      nextShowCursor !== undefined ? nextShowCursor : !isTouchDevice || touchMode === "cursor";
+      nextShowCursor !== undefined ? nextShowCursor : isTouchDevice && touchMode === "cursor";
     clientRef.current?.sendStreamConfig(
       nextFps,
       nextBitrateKbps,

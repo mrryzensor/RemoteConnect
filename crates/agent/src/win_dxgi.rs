@@ -176,6 +176,12 @@ impl WinDxgiCapturer {
                 return Ok(DxgiCaptureResult::Timeout);
             };
 
+            // If only hardware pointer moved and zero desktop pixels changed, skip the 8MB GPU->CPU copy!
+            if frame_info.AccumulatedFrames == 0 && frame_info.LastPresentTime == 0 {
+                let _ = self.duplication.ReleaseFrame();
+                return Ok(DxgiCaptureResult::Timeout);
+            }
+
             let copy_res = (|| -> Result<()> {
                 let tex: ID3D11Texture2D = res_obj
                     .cast()

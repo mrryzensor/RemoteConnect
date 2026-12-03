@@ -360,20 +360,14 @@ impl H264ScreenCapturer {
             || (self.enc_fps - fps).abs() > 5.0;
 
         if needs_reinit {
-            // Multi-threaded encoding (2-4 cores) cuts 1080p encode time to ~5ms for silky 60 FPS cursor.
-            // At Ultra/LAN bitrates (>= 10 Mbps), disable aggressive rate-control quantization
-            // (`RateControlMode::Off`) so desktop text stays razor-sharp with zero pixelation!
+            // Multi-threaded low-complexity real-time screen encoding cuts 1080p encode time to ~5-6ms
+            // and strict Bitrate RC prevents 500KB+ unthrottled frame bursts that choke WebRTC SCTP!
             let threads = std::thread::available_parallelism()
-                .map(|n| (n.get() as u16).clamp(2, 4))
+                .map(|n| (n.get() as u16).clamp(2, 6))
                 .unwrap_or(2);
-            let rc_mode = if bitrate_bps >= 10_000_000 {
-                RateControlMode::Off
-            } else {
-                RateControlMode::Quality
-            };
             let config = EncoderConfig::new()
                 .usage_type(UsageType::ScreenContentRealTime)
-                .rate_control_mode(rc_mode)
+                .rate_control_mode(RateControlMode::Bitrate)
                 .set_bitrate_bps(bitrate_bps)
                 .max_frame_rate(fps)
                 .set_multiple_thread_idc(threads)
