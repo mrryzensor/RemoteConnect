@@ -442,6 +442,7 @@ impl H264ScreenCapturer {
         bitrate_kbps: u32,
         fps: u8,
         force_keyframe: bool,
+        force_send: bool,
         show_cursor: bool,
         _ts_ms: u32,
     ) -> Result<CaptureOutcome> {
@@ -468,7 +469,7 @@ impl H264ScreenCapturer {
             // Primary GPU path: DXGI Desktop Duplication (event-driven, ~0% idle CPU, <3ms capture)
             if !show_cursor {
                 if let Some(mut dxgi) = self.win_dxgi.take() {
-                    let wait_ms = if force_keyframe { 1 } else { 14 };
+                    let wait_ms = if force_keyframe || force_send { 1 } else { 14 };
                     let src_w = dxgi.width as usize;
                     let src_h = dxgi.height as usize;
                     match dxgi.capture_bgra(wait_ms) {
@@ -493,10 +494,11 @@ impl H264ScreenCapturer {
                         }
                         Ok(DxgiCaptureResult::Timeout) => {
                             self.win_dxgi = Some(dxgi);
-                            if !force_keyframe {
+                            if !force_keyframe && !force_send {
                                 return Ok(CaptureOutcome::Unchanged { waited_event: true });
                             }
-                            // Force keyframe requested while screen static: fall through to GDI for 1 frame
+                            // Force keyframe or decoder-warmup frame requested while screen static:
+                            // fall through to GDI for 1 frame so hardware decoders flush immediately!
                         }
                         Err(e) => {
                             warn!("DXGI Desktop Duplication lost ({}), falling back to GDI", e);
@@ -516,7 +518,7 @@ impl H264ScreenCapturer {
                 match gdi.capture_bgra(show_cursor) {
                     Ok((bgra, src_w, src_h, cursor_sig)) => {
                         let hash = fast_frame_hash(bgra) ^ cursor_sig;
-                        if !force_keyframe && hash == self.prev_hash && self.idle_frames_skipped < 90 {
+                        if !force_keyframe && !force_send && hash == self.prev_hash && self.idle_frames_skipped < 90 {
                             self.idle_frames_skipped += 1;
                             self.win_gdi = Some(gdi);
                             return Ok(CaptureOutcome::Unchanged { waited_event: false });
@@ -561,7 +563,7 @@ impl H264ScreenCapturer {
 
         // Ultra-fast FNV-1a stride hash (~0.15ms for 1080p) — zero 8MB copy!
         let hash = fast_frame_hash(src_bytes);
-        if !force_keyframe && hash == self.prev_hash && self.idle_frames_skipped < 90 {
+        if !force_keyframe && !force_send && hash == self.prev_hash && self.idle_frames_skipped < 90 {
             self.idle_frames_skipped += 1;
             return Ok(CaptureOutcome::Unchanged { waited_event: false });
         }

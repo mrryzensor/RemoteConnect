@@ -86,6 +86,9 @@ export class RemoteViewerClient {
   private lastVideoH = 0;
   private lastH264InputMs = 0;
   private lastDecodedOutputMs = 0;
+  private decodedFrameCount = 0;
+  private p2pMediaOpenMs = 0;
+  private firstFrameWatchdogTimer: number | null = null;
 
   // Ordered signaling queue for WebRTC handshake messages
   private sendQueue: Promise<void> = Promise.resolve();
@@ -211,6 +214,11 @@ export class RemoteViewerClient {
     const decoder = new VideoDecoder({
       output: (frame: VideoFrame) => {
         this.lastDecodedOutputMs = performance.now();
+        this.decodedFrameCount++;
+        if (this.firstFrameWatchdogTimer !== null) {
+          window.clearInterval(this.firstFrameWatchdogTimer);
+          this.firstFrameWatchdogTimer = null;
+        }
         this.cb.onVideoFrame(frame);
       },
       error: (err) => {
@@ -225,6 +233,9 @@ export class RemoteViewerClient {
     decoder.configure(chosen);
     this.videoDecoder = decoder;
     this.awaitingKeyframe = true;
+    this.lastH264InputMs = 0;
+    this.lastDecodedOutputMs = 0;
+    this.decodedFrameCount = 0;
   }
 
   private closeVideoDecoder() {
@@ -378,6 +389,14 @@ export class RemoteViewerClient {
       window.clearInterval(this.wsKeepaliveTimer);
       this.wsKeepaliveTimer = null;
     }
+    if (this.firstFrameWatchdogTimer !== null) {
+      window.clearInterval(this.firstFrameWatchdogTimer);
+      this.firstFrameWatchdogTimer = null;
+    }
+    this.lastH264InputMs = 0;
+    this.lastDecodedOutputMs = 0;
+    this.decodedFrameCount = 0;
+    this.p2pMediaOpenMs = 0;
     if (this.ws) {
       const old = this.ws;
       this.ws = null;
@@ -650,9 +669,40 @@ export class RemoteViewerClient {
       mediaDc.onopen = () => {
         if (this.rtcMediaDc !== mediaDc) return;
         this.p2pMediaReady = true;
+        this.p2pMediaOpenMs = performance.now();
         this.cb.onTransportChange?.("p2p", false);
         this.cb.onStatus("connected", "P2P Directo (DTLS/UDP) activo");
         this.requestKeyframe();
+        // Fast anti-black-screen watchdog: if 0 frames render within 700ms, re-request keyframe;
+        // if still 0 frames by 1700ms (e.g. wedged GPU hardware decoder), auto-switch to software!
+        if (this.firstFrameWatchdogTimer !== null) {
+          window.clearInterval(this.firstFrameWatchdogTimer);
+        }
+        let ticks = 0;
+        this.firstFrameWatchdogTimer = window.setInterval(() => {
+          if (!this.p2pMediaReady || this.decodedFrameCount > 0) {
+            if (this.firstFrameWatchdogTimer !== null) {
+              window.clearInterval(this.firstFrameWatchdogTimer);
+              this.firstFrameWatchdogTimer = null;
+            }
+            return;
+          }
+          ticks++;
+          if (ticks === 1) {
+            this.requestKeyframe();
+          } else if (ticks === 2 && !this.forceSoftwareDecoder) {
+            console.warn("No decoded frame within 1.4s on connect — switching to software VideoDecoder");
+            this.forceSoftwareDecoder = true;
+            this.awaitingKeyframe = true;
+            void this.initVideoDecoder().then(() => this.requestKeyframe());
+          } else {
+            this.requestKeyframe();
+            if (ticks >= 6 && this.firstFrameWatchdogTimer !== null) {
+              window.clearInterval(this.firstFrameWatchdogTimer);
+              this.firstFrameWatchdogTimer = null;
+            }
+          }
+        }, 700);
         // Detect if the active WebRTC candidate pair is on the same LAN (private IP / mDNS host)
         void this.detectLanConnection(pc);
       };

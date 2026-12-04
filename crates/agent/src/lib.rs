@@ -308,6 +308,7 @@ struct StreamSettings {
     scale_x100: AtomicU8,
     show_cursor: AtomicBool,
     force_keyframe: AtomicBool,
+    warmup_frames: AtomicU8,
     active: Arc<AtomicBool>,
     voice_active: Arc<AtomicBool>,
     voice_muted: Arc<AtomicBool>,
@@ -326,6 +327,7 @@ impl StreamSettings {
             scale_x100: AtomicU8::new(100),
             show_cursor: AtomicBool::new(true),
             force_keyframe: AtomicBool::new(true),
+            warmup_frames: AtomicU8::new(3),
             active: Arc::new(AtomicBool::new(true)),
             voice_active: Arc::new(AtomicBool::new(false)),
             voice_muted: Arc::new(AtomicBool::new(false)),
@@ -732,6 +734,20 @@ async fn handle_connection(
 
                             if cred_ok || config.auto_accept {
                                 info!(session_id = %session_id, viewer = %viewer_name, "Auto-accepting session (PIN/Password/auto-accept)");
+                                // Cancel any superseded pending approval requests from the same viewer
+                                // so a prior approval dialog never blocks or lingers after PIN/password connect.
+                                let stale_ids: Vec<String> = pending
+                                    .iter()
+                                    .filter(|(_, p)| p.viewer_name == viewer_name)
+                                    .map(|(k, _)| k.clone())
+                                    .collect();
+                                for old_sid in stale_ids {
+                                    pending.remove(&old_sid);
+                                    let _ = event_tx.send(AgentEvent::SessionEnded {
+                                        session_id: old_sid,
+                                        reason: "Superseded by authenticated PIN/password session".into(),
+                                    });
+                                }
                                 start_session(
                                     session_id,
                                     viewer_name,
@@ -922,6 +938,7 @@ fn start_session(
             },
             move || {
                 settings_kf.force_keyframe.store(true, Ordering::Release);
+                settings_kf.warmup_frames.store(3, Ordering::Release);
                 settings_kf.wake_capture();
             },
             move |raw| {
@@ -1077,6 +1094,8 @@ fn start_session(
                 let scale = (settings.scale_x100.load(Ordering::Relaxed) as f32) / 100.0;
                 let show_cursor = settings.show_cursor.load(Ordering::Relaxed);
                 let force_kf = settings.force_keyframe.swap(false, Ordering::AcqRel);
+                let warmup = settings.warmup_frames.load(Ordering::Acquire);
+                let force_send = force_kf || warmup > 0;
                 let ts_ms = session_start.elapsed().as_millis() as u32;
 
                 match capturer.capture_and_encode(
@@ -1085,10 +1104,14 @@ fn start_session(
                     bitrate_kbps,
                     fps,
                     force_kf,
+                    force_send,
                     show_cursor,
                     ts_ms,
                 ) {
                     Ok(CaptureOutcome::Encoded(encoded)) => {
+                        if warmup > 0 {
+                            settings.warmup_frames.store(warmup.saturating_sub(1), Ordering::Release);
+                        }
                         // Plaintext: [0x04][1B is_keyframe][4B BE w][4B BE h][4B BE ts_ms][H.264 Annex-B]
                         let mut plain = Vec::with_capacity(14 + encoded.h264_annex_b.len());
                         plain.push(PACKET_VIDEO_H264);
@@ -1300,6 +1323,7 @@ fn handle_session_message(
 
         SessionMessage::RequestKeyframe => {
             sess.settings.force_keyframe.store(true, Ordering::Release);
+            sess.settings.warmup_frames.store(3, Ordering::Release);
             sess.settings.wake_capture();
         }
 

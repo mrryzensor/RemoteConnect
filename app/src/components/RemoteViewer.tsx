@@ -266,6 +266,8 @@ export function RemoteViewer({
   const [status, setStatus] = useState<
     "connecting" | "waiting_approval" | "connected" | "disconnected"
   >("connecting");
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
   const [retryPin, setRetryPin] = useState(pin || "");
   const [showRetryPin, setShowRetryPin] = useState(false);
@@ -391,6 +393,9 @@ export function RemoteViewer({
         }
         setStatus(st);
         if (detail) setStatusDetail(detail);
+        if (st === "connected") {
+          recomputeFitSize();
+        }
       },
       onSessionReady: (info) => {
         if (rebootReconnectingRef.current) {
@@ -436,16 +441,16 @@ export function RemoteViewer({
           videoSizeRef.current = { w, h };
           setRemoteDims({ w, h });
           recomputeFitSize();
-          canvasCtxRef.current = canvas.getContext("2d", {
-            alpha: false,
-            desynchronized: true,
-          });
+          canvasCtxRef.current =
+            canvas.getContext("2d", { alpha: false, desynchronized: true }) ??
+            canvas.getContext("2d", { alpha: false }) ??
+            canvas.getContext("2d");
         }
         if (!canvasCtxRef.current) {
-          canvasCtxRef.current = canvas.getContext("2d", {
-            alpha: false,
-            desynchronized: true,
-          });
+          canvasCtxRef.current =
+            canvas.getContext("2d", { alpha: false, desynchronized: true }) ??
+            canvas.getContext("2d", { alpha: false }) ??
+            canvas.getContext("2d");
         }
         canvasCtxRef.current?.drawImage(frame, 0, 0, w, h);
         frame.close();
@@ -463,16 +468,16 @@ export function RemoteViewer({
           videoSizeRef.current = { w: width, h: height };
           setRemoteDims({ w: width, h: height });
           recomputeFitSize();
-          canvasCtxRef.current = canvas.getContext("2d", {
-            alpha: false,
-            desynchronized: true,
-          });
+          canvasCtxRef.current =
+            canvas.getContext("2d", { alpha: false, desynchronized: true }) ??
+            canvas.getContext("2d", { alpha: false }) ??
+            canvas.getContext("2d");
         }
         if (!canvasCtxRef.current) {
-          canvasCtxRef.current = canvas.getContext("2d", {
-            alpha: false,
-            desynchronized: true,
-          });
+          canvasCtxRef.current =
+            canvas.getContext("2d", { alpha: false, desynchronized: true }) ??
+            canvas.getContext("2d", { alpha: false }) ??
+            canvas.getContext("2d");
         }
         canvasCtxRef.current?.drawImage(bitmap, 0, 0);
         bitmap.close();
@@ -679,6 +684,27 @@ export function RemoteViewer({
       clientRef.current = null;
     };
   }, [serverUrl, targetDeviceId, viewerName, authToken]);
+
+  // If the user started without a PIN (waiting_approval / disconnected) and then submits
+  // a PIN/password from Home for this same device tab, reconnect immediately with the new PIN!
+  useEffect(() => {
+    const cleanPin = pin?.trim() || undefined;
+    if (!cleanPin || cleanPin === activePinRef.current) return;
+    activePinRef.current = cleanPin;
+    setRetryPin(cleanPin);
+    if (statusRef.current !== "connected" && clientRef.current) {
+      clientRef.current.disconnect();
+      setStatus("connecting");
+      setStatusDetail("Verificando PIN/contraseña...");
+      void clientRef.current.connect({
+        serverUrl,
+        targetDeviceId,
+        viewerName,
+        pin: cleanPin,
+        authToken,
+      });
+    }
+  }, [pin, serverUrl, targetDeviceId, viewerName, authToken]);
 
   useEffect(() => {
     const onFsChange = () => {

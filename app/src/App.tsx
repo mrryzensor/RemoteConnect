@@ -323,6 +323,11 @@ function MainApp() {
           });
           break;
         case "session_started":
+          setPendingApproval((prev) =>
+            prev && (prev.session_id === ev.session_id || prev.viewer_name === ev.viewer_name)
+              ? null
+              : prev
+          );
           setHostSessions((prev) => [
             ...prev.filter((s) => s.session_id !== ev.session_id),
             { session_id: ev.session_id, viewer_name: ev.viewer_name },
@@ -354,6 +359,7 @@ function MainApp() {
           }
           break;
         case "session_ended":
+          setPendingApproval((prev) => (prev && prev.session_id === ev.session_id ? null : prev));
           setHostSessions((prev) => {
             const ended = prev.find((s) => s.session_id === ev.session_id);
             if (ended) {
