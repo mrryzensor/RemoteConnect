@@ -727,7 +727,7 @@ function MainApp() {
       <div
         className="app-shell"
         style={{
-          display: activeTabId === "home" ? "flex" : "none",
+          display: activeTabId === "home" ? undefined : "none",
           flex: 1,
           minHeight: 0,
         }}
