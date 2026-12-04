@@ -40,9 +40,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   isTauriEnv,
   onViewerMicPcm,
+  onViewerSystemKey,
   saveClipboardFileToLocal,
   saveRecordingFile,
   setPhoneWindowMode,
+  setViewerKeyboardGrab,
   setViewerMicMuted,
   startViewerMic,
   stopViewerMic,
@@ -110,6 +112,7 @@ interface Props {
   pin?: string;
   authToken?: string | null;
   preferences?: UserPreferences;
+  isActive?: boolean;
   theme: "dark" | "light";
   onToggleTheme: () => void;
   onConnected?: (info: { deviceId: string; hostName: string; pin?: string }) => void;
@@ -125,6 +128,7 @@ export function RemoteViewer({
   pin,
   authToken,
   preferences,
+  isActive = true,
   theme,
   onToggleTheme,
   onConnected,
@@ -1657,6 +1661,40 @@ export function RemoteViewer({
       releaseAllRemoteModifiers();
     };
   }, []);
+
+  // Native Win32 low-level hook for Windows (Inicio) key:
+  // When this viewer tab is active & connected, intercept Win key locally so ONLY the remote Start Menu opens!
+  const canGrabSystemKeys =
+    isActive &&
+    status === "connected" &&
+    permissions.allow_input &&
+    !showFiles &&
+    !showBackstage &&
+    !chatOpen &&
+    !isTouchDevice;
+
+  useEffect(() => {
+    if (!isTauriEnv() || isTouchDevice) return;
+    void setViewerKeyboardGrab(canGrabSystemKeys);
+    return () => {
+      void setViewerKeyboardGrab(false);
+    };
+  }, [canGrabSystemKeys]);
+
+  useEffect(() => {
+    if (!isTauriEnv() || !canGrabSystemKeys) return;
+    let unlisten: (() => void) | undefined;
+    void onViewerSystemKey(({ code, key, pressed }) => {
+      if (isEditableTarget(document.activeElement)) return;
+      remoteHeldModsRef.current.meta = pressed;
+      clientRef.current?.sendKeyEvent(code, key, pressed);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [canGrabSystemKeys]);
 
   // In desktop fullscreen, use the Keyboard Lock API so Windows key & Alt+Tab go directly
   // to the remote PC instead of opening the local Start Menu!

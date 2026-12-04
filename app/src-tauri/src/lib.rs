@@ -314,13 +314,83 @@ fn detect_device_name() -> String {
     "Android".into()
 }
 
+#[cfg(target_os = "windows")]
+fn detect_os_username() -> Option<String> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName,
+        WTS_CURRENT_SERVER_HANDLE,
+    };
+    unsafe {
+        let sid = WTSGetActiveConsoleSessionId();
+        if sid != 0xFFFF_FFFF {
+            let mut buf: windows::core::PWSTR = windows::core::PWSTR::null();
+            let mut bytes: u32 = 0;
+            if WTSQuerySessionInformationW(
+                Some(WTS_CURRENT_SERVER_HANDLE),
+                sid,
+                WTSUserName,
+                &mut buf,
+                &mut bytes,
+            )
+            .is_ok()
+                && !buf.is_null()
+                && bytes >= 2
+            {
+                let len = (bytes as usize / 2).saturating_sub(1);
+                let slice = std::slice::from_raw_parts(buf.0, len);
+                let name = String::from_utf16_lossy(slice)
+                    .trim_matches('\0')
+                    .trim()
+                    .to_string();
+                WTSFreeMemory(buf.0 as *mut std::ffi::c_void);
+                if !name.is_empty()
+                    && !name.eq_ignore_ascii_case("SYSTEM")
+                    && !name.ends_with('$')
+                {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    std::env::var("USERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("SYSTEM")
+                && !s.eq_ignore_ascii_case("LOCAL SERVICE")
+                && !s.eq_ignore_ascii_case("NETWORK SERVICE")
+                && !s.ends_with('$')
+        })
+}
+
+#[cfg(all(not(target_os = "android"), not(target_os = "windows")))]
+fn detect_os_username() -> Option<String> {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 #[cfg(not(target_os = "android"))]
-fn detect_device_name() -> String {
+fn detect_raw_hostname() -> String {
     hostname::get()
         .ok()
         .and_then(|h| h.into_string().ok())
         .filter(|h| !h.trim().is_empty())
         .unwrap_or_else(|| "My-Desktop".into())
+}
+
+#[cfg(not(target_os = "android"))]
+fn detect_device_name() -> String {
+    let host = detect_raw_hostname();
+    if let Some(user) = detect_os_username() {
+        if !user.eq_ignore_ascii_case(&host) {
+            return format!("{}@{}", user, host);
+        }
+    }
+    host
 }
 
 impl AppConfig {
@@ -352,10 +422,19 @@ impl AppConfig {
                             .unwrap_or_else(generate_device_id);
                         dirty = true;
                     }
-                    // Upgrade generic Android "localhost" name to real phone model/device name
-                    if cfg.device_name.trim().is_empty()
-                        || cfg.device_name.trim().eq_ignore_ascii_case("localhost")
+                    // Upgrade generic Android "localhost" or legacy hostname-only desktop name to `usuario@EQUIPO`
+                    let mut should_upgrade_name = cfg.device_name.trim().is_empty()
+                        || cfg.device_name.trim().eq_ignore_ascii_case("localhost");
+                    #[cfg(not(target_os = "android"))]
                     {
+                        if !should_upgrade_name
+                            && !cfg.device_name.contains('@')
+                            && cfg.device_name.trim().eq_ignore_ascii_case(&detect_raw_hostname())
+                        {
+                            should_upgrade_name = true;
+                        }
+                    }
+                    if should_upgrade_name {
                         cfg.device_name = detect_device_name();
                         dirty = true;
                     }
@@ -1888,6 +1967,113 @@ fn update_server_settings(
     state.config.lock().unwrap().clone()
 }
 
+#[cfg(target_os = "windows")]
+mod viewer_kbd_hook {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    };
+    use tauri::{AppHandle, Emitter};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+        GetWindowThreadProcessId, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, MSG,
+        WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    static GRAB_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    #[derive(Clone, serde::Serialize)]
+    struct SystemKeyPayload {
+        code: &'static str,
+        key: &'static str,
+        pressed: bool,
+    }
+
+    pub fn set_grab(active: bool) {
+        GRAB_ACTIVE.store(active, Ordering::Release);
+    }
+
+    pub fn ensure_started(app: AppHandle) {
+        let _ = APP_HANDLE.set(app);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| unsafe {
+            let hmod = GetModuleHandleW(None).ok().map(Into::into);
+            let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd_proc), hmod, 0) else {
+                STARTED.store(false, Ordering::SeqCst);
+                return;
+            };
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+    }
+
+    unsafe extern "system" fn ll_kbd_proc(
+        n_code: i32,
+        w_param: WPARAM,
+        l_param: LPARAM,
+    ) -> LRESULT {
+        if n_code >= 0 && GRAB_ACTIVE.load(Ordering::Acquire) {
+            let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+            // Never intercept injected keys (LLKHF_INJECTED = 0x10)
+            if (kb.flags.0 & 0x10) == 0 && (kb.vkCode == 0x5B || kb.vkCode == 0x5C) {
+                let fg = GetForegroundWindow();
+                let mut fg_pid: u32 = 0;
+                if !fg.is_invalid() {
+                    GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                }
+                if fg_pid == std::process::id() {
+                    let wp = w_param.0 as u32;
+                    let is_down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+                    let is_up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+                    if is_down || is_up {
+                        let code = if kb.vkCode == 0x5B {
+                            "MetaLeft"
+                        } else {
+                            "MetaRight"
+                        };
+                        if let Some(app) = APP_HANDLE.get() {
+                            let _ = app.emit(
+                                "viewer-system-key",
+                                SystemKeyPayload {
+                                    code,
+                                    key: "Meta",
+                                    pressed: is_down,
+                                },
+                            );
+                        }
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, n_code, w_param, l_param)
+    }
+}
+
+#[tauri::command]
+fn set_viewer_keyboard_grab(app: AppHandle, active: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if active {
+            viewer_kbd_hook::ensure_started(app);
+        }
+        viewer_kbd_hook::set_grab(active);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, active);
+    }
+}
+
 #[tauri::command]
 fn write_local_clipboard_text(text: String) -> bool {
     #[cfg(not(target_os = "android"))]
@@ -2657,6 +2843,7 @@ pub fn run() {
             update_server_settings,
             update_access_settings,
             regenerate_pin,
+            set_viewer_keyboard_grab,
             write_local_clipboard_text,
             save_clipboard_file_to_local,
             respond_incoming_request,

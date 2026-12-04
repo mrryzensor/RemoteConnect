@@ -1755,6 +1755,7 @@ function MainApp() {
             pin={tab.pin}
             authToken={config.auth_token}
             preferences={config.preferences}
+            isActive={activeTabId === tab.id}
             theme={theme}
             onToggleTheme={toggleTheme}
             onRememberPin={async (deviceId, rememberedPin) => {
@@ -1787,7 +1788,17 @@ function MainApp() {
             }}
             onConnected={async ({ deviceId, hostName, pin }) => {
               const existing = config.saved_devices.find((d) => d.id === deviceId);
-              const resolvedName = existing?.name || hostName || deviceId;
+              const existingName = existing?.name?.trim() || "";
+              const formattedId = formatDeviceId(deviceId);
+              const hostPart = hostName?.includes("@") ? hostName.split("@")[1]?.trim() : "";
+              const isAutoLegacyName =
+                !existingName ||
+                existingName === deviceId ||
+                existingName === formattedId ||
+                (Boolean(hostPart) && existingName.toLowerCase() === hostPart.toLowerCase());
+              const resolvedName = isAutoLegacyName
+                ? hostName || existingName || formattedId
+                : existingName;
               const effectivePin = pin?.trim()
                 ? pin.trim()
                 : tab.pin?.trim()

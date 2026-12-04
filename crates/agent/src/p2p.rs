@@ -1,5 +1,5 @@
-//! Direct WebRTC P2P DataChannel transport for ultra-low-latency remote desktop.
 //!
+//! Direct WebRTC P2P DataChannel transport for ultra-low-latency remote desktop.
 //! Uses `remote.2mail.us` only for E2E-encrypted SDP/ICE signaling. Once connected
 //! over LAN (< 5 ms) or direct Internet UDP (15-35 ms via Cloudflare/Google STUN),
 //! video, audio, and input travel 100% peer-to-peer (zero server relay).
@@ -104,7 +104,8 @@ impl P2pManager {
                     };
 
                     // Strict SCTP backpressure: never let SCTP queue build multi-frame latency!
-                    let is_audio = matches!(raw_packet.first().copied(), Some(0x02 | 0x05 | 0x06 | 0x07));
+                    let is_audio =
+                        matches!(raw_packet.first().copied(), Some(0x02 | 0x05 | 0x06 | 0x07));
                     let mut buffered = dc.buffered_amount().await;
                     if is_audio && buffered > P2P_RESUME_BUFFERED_BYTES {
                         // Drop audio chunk under congestion so video & mouse stay ultra-responsive

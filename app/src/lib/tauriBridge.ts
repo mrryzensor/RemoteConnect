@@ -457,3 +457,22 @@ export async function saveClipboardFileToLocal(
     copyToClipboard,
   });
 }
+
+export async function setViewerKeyboardGrab(active: boolean): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    await invoke("set_viewer_keyboard_grab", { active });
+  } catch {
+    // ignore on non-Windows / unsupported
+  }
+}
+
+export async function onViewerSystemKey(
+  cb: (ev: { code: string; key: string; pressed: boolean }) => void
+): Promise<UnlistenFn> {
+  if (!isTauriEnv()) return () => {};
+  return listen<{ code: string; key: string; pressed: boolean }>(
+    "viewer-system-key",
+    (event) => cb(event.payload)
+  );
+}
