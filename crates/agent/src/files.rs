@@ -9,7 +9,7 @@ use directories::UserDirs;
 use remoteconnect_protocol::{FileEntry, SessionMessage};
 use uuid::Uuid;
 
-const CHUNK_SIZE: usize = 128 * 1024; // 128 KB chunks
+const CHUNK_SIZE: usize = 32 * 1024; // 32 KB chunks (~43 KB Base64, safe for WebRTC SCTP DataChannels)
 
 pub fn default_browse_dir() -> PathBuf {
     if let Some(user_dirs) = UserDirs::new() {

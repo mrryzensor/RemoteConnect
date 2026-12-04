@@ -592,7 +592,13 @@ function MainApp() {
       }
     }
     setViewerTabs((prev) => {
-      if (prev.some((t) => t.id === clean)) {
+      const existingIdx = prev.findIndex((t) => t.id === clean);
+      if (existingIdx !== -1) {
+        if (trimmedPin && prev[existingIdx].pin !== trimmedPin) {
+          const next = [...prev];
+          next[existingIdx] = { ...next[existingIdx], pin: trimmedPin };
+          return next;
+        }
         return prev;
       }
       return [

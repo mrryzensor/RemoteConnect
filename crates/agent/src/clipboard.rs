@@ -1,14 +1,31 @@
 use std::fs;
 use std::path::Path;
 
+#[cfg(not(target_os = "windows"))]
 use arboard::Clipboard;
 use remoteconnect_protocol::ClipboardFileInfo;
 
+#[cfg(target_os = "windows")]
+pub fn get_clipboard_text() -> Option<String> {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    use clipboard_win::{formats, get_clipboard};
+    get_clipboard(formats::Unicode).ok()
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn get_clipboard_text() -> Option<String> {
     let mut cb = Clipboard::new().ok()?;
     cb.get_text().ok()
 }
 
+#[cfg(target_os = "windows")]
+pub fn set_clipboard_text(text: &str) -> bool {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    use clipboard_win::{formats, set_clipboard};
+    set_clipboard(formats::Unicode, text).is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn set_clipboard_text(text: &str) -> bool {
     if let Ok(mut cb) = Clipboard::new() {
         cb.set_text(text.to_string()).is_ok()
@@ -20,6 +37,7 @@ pub fn set_clipboard_text(text: &str) -> bool {
 /// Read file paths currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
 #[cfg(target_os = "windows")]
 pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
     use clipboard_win::{formats, get_clipboard};
 
     let Ok(paths): Result<Vec<String>, _> = get_clipboard(formats::FileList) else {
@@ -52,6 +70,7 @@ pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
 /// Place one or more file paths onto the Windows clipboard (CF_HDROP) so Ctrl+V pastes them anywhere!
 #[cfg(target_os = "windows")]
 pub fn set_clipboard_files(paths: &[String]) -> bool {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
     use clipboard_win::{raw, Clipboard};
     if paths.is_empty() {
         return false;

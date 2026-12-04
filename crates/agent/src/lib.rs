@@ -74,15 +74,25 @@ impl AgentConfig {
     }
 
     pub fn credential_matches(&self, provided: &str) -> bool {
-        if provided.is_empty() {
+        let trimmed = provided.trim();
+        if trimmed.is_empty() {
             return false;
         }
-        if self.pin_enabled && !self.pin.is_empty() && provided == self.pin {
-            return true;
+        if self.pin_enabled && !self.pin.is_empty() {
+            if trimmed == self.pin.trim() {
+                return true;
+            }
+            // Also accept formatted PINs with spaces/hyphens (e.g. "482 910")
+            let provided_digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+            let pin_digits: String = self.pin.chars().filter(|c| c.is_ascii_digit()).collect();
+            if !pin_digits.is_empty() && provided_digits == pin_digits {
+                return true;
+            }
         }
         if self.custom_password_enabled {
             if let Some(pw) = &self.custom_password {
-                if !pw.is_empty() && provided == pw {
+                let pw_t = pw.trim();
+                if !pw_t.is_empty() && trimmed == pw_t {
                     return true;
                 }
             }
@@ -1119,17 +1129,18 @@ fn start_session(
         });
     }
 
-    // 3. Lightweight clipboard polling task (1s interval, completely decoupled from video)
+    // 3. Lightweight clipboard polling task (450ms interval, sends over direct P2P control with WS fallback)
     if permissions.allow_clipboard {
         let sid = session_id.clone();
         let e2e = e2e.clone();
         let settings = settings.clone();
         let out_tx = out_tx.clone();
+        let p2p_cb = p2p.clone();
         let last_cb_text = last_clipboard_text.clone();
         let last_cb_files = last_clipboard_files.clone();
 
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(1000));
+            let mut interval = tokio::time::interval(Duration::from_millis(450));
             loop {
                 tokio::select! {
                     _ = &mut stop_rx => break,
@@ -1137,34 +1148,41 @@ fn start_session(
                         if !settings.active.load(Ordering::Relaxed) {
                             break;
                         }
-                        if permissions.allow_file_transfer {
-                            let files = get_clipboard_files();
-                            if !files.is_empty() {
-                                let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-                                let mut guard = last_cb_files.lock().unwrap();
-                                if *guard != paths {
-                                    *guard = paths;
-                                    drop(guard);
-                                    send_encrypted_session_msg(
-                                        &out_tx,
-                                        &sid,
-                                        &e2e,
-                                        &SessionMessage::ClipboardFilesAvailable { files },
-                                    );
+                        let allow_files = permissions.allow_file_transfer;
+                        let poll_res = tokio::task::spawn_blocking(move || {
+                            let files = if allow_files {
+                                get_clipboard_files()
+                            } else {
+                                Vec::new()
+                            };
+                            let text = get_clipboard_text();
+                            (files, text)
+                        })
+                        .await;
+                        let Ok((files, text_opt)) = poll_res else {
+                            continue;
+                        };
+                        if allow_files && !files.is_empty() {
+                            let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+                            let mut guard = last_cb_files.lock().unwrap();
+                            if *guard != paths {
+                                *guard = paths;
+                                drop(guard);
+                                let msg = SessionMessage::ClipboardFilesAvailable { files };
+                                if !p2p_cb.send_control_if_ready(&msg) {
+                                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
                                 }
                             }
                         }
-                        if let Some(current) = get_clipboard_text() {
+                        if let Some(current) = text_opt {
                             let mut guard = last_cb_text.lock().unwrap();
                             if !current.is_empty() && *guard != current {
                                 *guard = current.clone();
                                 drop(guard);
-                                send_encrypted_session_msg(
-                                    &out_tx,
-                                    &sid,
-                                    &e2e,
-                                    &SessionMessage::ClipboardSync { text: current },
-                                );
+                                let msg = SessionMessage::ClipboardSync { text: current };
+                                if !p2p_cb.send_control_if_ready(&msg) {
+                                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
+                                }
                             }
                         }
                     }
@@ -1361,24 +1379,24 @@ fn handle_session_message(
 
         SessionMessage::FileListRequest { path } => {
             if !sess.permissions.allow_file_transfer {
-                send_encrypted_session_msg(
-                    out_tx,
-                    session_id,
-                    &sess.e2e,
-                    &SessionMessage::FileListResponse {
-                        current_path: String::new(),
-                        parent_path: None,
-                        entries: vec![],
-                        error: Some(
-                            "Permiso de transferencia de archivos deshabilitado por el anfitrión"
-                                .into(),
-                        ),
-                    },
-                );
+                let err_resp = SessionMessage::FileListResponse {
+                    current_path: String::new(),
+                    parent_path: None,
+                    entries: vec![],
+                    error: Some(
+                        "Permiso de transferencia de archivos deshabilitado por el anfitrión"
+                            .into(),
+                    ),
+                };
+                if !sess.p2p.send_control_if_ready(&err_resp) {
+                    send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &err_resp);
+                }
                 return;
             }
             let resp = list_directory(path);
-            send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &resp);
+            if !sess.p2p.send_control_if_ready(&resp) {
+                send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &resp);
+            }
         }
 
         SessionMessage::FileDownloadRequest { path } => {
@@ -1388,23 +1406,28 @@ fn handle_session_message(
             let sid = session_id.to_string();
             let e2e = sess.e2e.clone();
             let out_tx = out_tx.clone();
-            tokio::task::spawn_blocking(move || match prepare_file_download(&path) {
-                Ok(chunks) => {
-                    for chunk in chunks {
-                        send_encrypted_session_msg(&out_tx, &sid, &e2e, &chunk);
+            let p2p = sess.p2p.clone();
+            tokio::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || prepare_file_download(&path)).await;
+                match res {
+                    Ok(Ok(chunks)) => {
+                        for chunk in chunks {
+                            if !p2p.send_control_ordered(&chunk).await {
+                                send_encrypted_session_msg(&out_tx, &sid, &e2e, &chunk);
+                            }
+                        }
                     }
-                }
-                Err(err_msg) => {
-                    send_encrypted_session_msg(
-                        &out_tx,
-                        &sid,
-                        &e2e,
-                        &SessionMessage::FileTransferStatus {
+                    Ok(Err(err_msg)) => {
+                        let status = SessionMessage::FileTransferStatus {
                             transfer_id: uuid::Uuid::new_v4().to_string(),
                             ok: false,
                             message: err_msg,
-                        },
-                    );
+                        };
+                        if !p2p.send_control_ordered(&status).await {
+                            send_encrypted_session_msg(&out_tx, &sid, &e2e, &status);
+                        }
+                    }
+                    Err(_) => {}
                 }
             });
         }
@@ -1425,7 +1448,9 @@ fn handle_session_message(
                 let (status, _) =
                     mgr.handle_chunk(transfer_id, file_name, target_dir, offset, data, is_last);
                 if let Some(status) = status {
-                    send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
+                    if !sess.p2p.send_control_if_ready(&status) {
+                        send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
+                    }
                 }
             }
         }

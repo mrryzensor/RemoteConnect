@@ -40,11 +40,13 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   isTauriEnv,
   onViewerMicPcm,
+  saveClipboardFileToLocal,
   saveRecordingFile,
   setPhoneWindowMode,
   setViewerMicMuted,
   startViewerMic,
   stopViewerMic,
+  writeLocalClipboardText,
 } from "../lib/tauriBridge";
 import { base64ToBytes, bytesToBase64 } from "../lib/crypto";
 import {
@@ -505,12 +507,39 @@ export function RemoteViewer({
         if (m.bytesReceived !== undefined) bytesInSecond += m.bytesReceived;
       },
       onClipboard: (text) => {
-        if (navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(text).catch(() => { });
+        if (!text) return;
+        const writeBrowserFallback = () => {
+          if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(text).catch(() => { });
+          }
+        };
+        if (isTauriEnv()) {
+          void writeLocalClipboardText(text).then((ok) => {
+            if (!ok) writeBrowserFallback();
+          });
+        } else {
+          writeBrowserFallback();
         }
+        flashToast("Texto copiado del equipo remoto listo (Ctrl+V)");
       },
       onClipboardFiles: (files) => {
         setRemoteCopiedFiles(files);
+        // Auto-sync copied remote files (<= 25 MB total) straight onto the local Desktop clipboard
+        // so the user can immediately press Ctrl+V on their viewer PC!
+        const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
+        if (
+          isTauriEnv() &&
+          !isTouchDevice &&
+          files.length > 0 &&
+          totalBytes <= 25 * 1024 * 1024
+        ) {
+          files.forEach((f) => client.requestFileDownload(f.path));
+          flashToast(
+            files.length === 1
+              ? `Sincronizando archivo copiado (${files[0].name})...`
+              : `Sincronizando ${files.length} archivos copiados...`
+          );
+        }
       },
       onFileList: (data) => {
         setCurrentPath(data.currentPath);
@@ -519,6 +548,26 @@ export function RemoteViewer({
         setFileError(data.error);
       },
       onFileDownloadComplete: (fileName, blob) => {
+        if (isTauriEnv()) {
+          void blob
+            .arrayBuffer()
+            .then((ab) =>
+              saveClipboardFileToLocal(fileName, bytesToBase64(new Uint8Array(ab)), true)
+            )
+            .then((savedPath) => {
+              flashToast(`Archivo listo para pegar (Ctrl+V) • Guardado en: ${savedPath}`);
+            })
+            .catch(() => {
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = fileName;
+              a.click();
+              URL.revokeObjectURL(url);
+              flashToast(`Archivo recibido: ${fileName}`);
+            });
+          return;
+        }
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -601,7 +650,7 @@ export function RemoteViewer({
       serverUrl,
       targetDeviceId,
       viewerName,
-      pin,
+      pin: activePinRef.current,
       authToken,
     });
 
@@ -629,7 +678,7 @@ export function RemoteViewer({
       client.disconnect();
       clientRef.current = null;
     };
-  }, [serverUrl, targetDeviceId, viewerName, pin, authToken]);
+  }, [serverUrl, targetDeviceId, viewerName, authToken]);
 
   useEffect(() => {
     const onFsChange = () => {

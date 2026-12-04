@@ -282,9 +282,15 @@ async fn run_viewer_session(
         }
     };
 
+    let has_pin = cfg.pin.as_deref().map(|p| !p.trim().is_empty()).unwrap_or(false);
     if let Ok(mut st) = state.lock() {
-        st.status = "waiting_approval".into();
-        st.status_detail = "Esperando respuesta del equipo remoto...".into();
+        if has_pin {
+            st.status = "connecting".into();
+            st.status_detail = "Verificando PIN/contraseña...".into();
+        } else {
+            st.status = "waiting_approval".into();
+            st.status_detail = "Esperando respuesta del equipo remoto...".into();
+        }
     }
     repaint();
 
@@ -725,6 +731,9 @@ async fn run_viewer_session(
                                     let duck_msg = voice_last_playback_ms.clone();
                                     let sys_player_msg = sys_audio_player.clone();
                                     let mdc_msg = media_dc_slot.clone();
+                                    let ctrl_dc_for_dl = control_dc.clone();
+                                    let file_downloads: Arc<Mutex<HashMap<String, (String, Vec<u8>)>>> =
+                                        Arc::new(Mutex::new(HashMap::new()));
                                     control_dc.on_message(Box::new(move |msg: DataChannelMessage| {
                                         if msg.is_string {
                                             if let Ok(txt) = std::str::from_utf8(&msg.data) {
@@ -735,6 +744,72 @@ async fn run_viewer_session(
                                                             let rtt = now.saturating_sub(timestamp).max(1) as u32;
                                                             if let Ok(mut st) = st_msg.lock() {
                                                                 st.rtt_ms = Some(rtt);
+                                                            }
+                                                        }
+                                                        SessionMessage::ClipboardSync { text } => {
+                                                            if !text.is_empty() {
+                                                                std::thread::spawn(move || {
+                                                                    let _ = crate::clipboard::set_clipboard_text(&text);
+                                                                });
+                                                            }
+                                                        }
+                                                        SessionMessage::ClipboardFilesAvailable { files } => {
+                                                            let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+                                                            if !files.is_empty() && total_bytes <= 25 * 1024 * 1024 {
+                                                                let dc_req = ctrl_dc_for_dl.clone();
+                                                                tokio::spawn(async move {
+                                                                    for f in files {
+                                                                        if let Ok(j) = serde_json::to_string(
+                                                                            &SessionMessage::FileDownloadRequest {
+                                                                                path: f.path,
+                                                                            },
+                                                                        ) {
+                                                                            let _ = dc_req.send_text(j).await;
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                        SessionMessage::FileChunk {
+                                                            transfer_id,
+                                                            file_name,
+                                                            data,
+                                                            is_last,
+                                                            ..
+                                                        } => {
+                                                            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                                                            if let Ok(chunk_bytes) = B64.decode(data.as_bytes()) {
+                                                                let finished = if let Ok(mut map) = file_downloads.lock() {
+                                                                    let entry = map
+                                                                        .entry(transfer_id.clone())
+                                                                        .or_insert_with(|| (file_name.clone(), Vec::new()));
+                                                                    entry.1.extend_from_slice(&chunk_bytes);
+                                                                    if is_last {
+                                                                        map.remove(&transfer_id)
+                                                                    } else {
+                                                                        None
+                                                                    }
+                                                                } else {
+                                                                    None
+                                                                };
+                                                                if let Some((fname, full_bytes)) = finished {
+                                                                    std::thread::spawn(move || {
+                                                                        let dir = crate::files::default_download_dir().join("RemoteConnect");
+                                                                        if std::fs::create_dir_all(&dir).is_ok() {
+                                                                            let safe: String = fname
+                                                                                .chars()
+                                                                                .map(|c| match c {
+                                                                                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                                                                                    _ => c,
+                                                                                })
+                                                                                .collect();
+                                                                            let path = dir.join(if safe.is_empty() { "remote-file.bin".into() } else { safe });
+                                                                            if std::fs::write(&path, &full_bytes).is_ok() {
+                                                                                let _ = crate::clipboard::set_clipboard_files(&[path.to_string_lossy().to_string()]);
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                }
                                                             }
                                                         }
                                                         SessionMessage::ChatMessage { sender, text, .. } => {

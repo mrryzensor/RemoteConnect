@@ -241,6 +241,32 @@ impl P2pManager {
         true
     }
 
+    /// Send a control `SessionMessage` strictly in-order with SCTP backpressure (for multi-chunk file downloads).
+    pub async fn send_control_ordered(self: &Arc<Self>, msg: &SessionMessage) -> bool {
+        if !self.control_ready.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(json) = serde_json::to_string(msg) else {
+            return false;
+        };
+        let dc_opt = self.control_dc_slot.lock().await.clone();
+        let Some(dc) = dc_opt else {
+            return false;
+        };
+        let wait_start = std::time::Instant::now();
+        while dc.buffered_amount().await > 192 * 1024
+            && self.control_ready.load(Ordering::Acquire)
+            && wait_start.elapsed() < std::time::Duration::from_secs(5)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+        }
+        if dc.send_text(json).await.is_err() {
+            self.control_ready.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
     /// Process an incoming WebRTC SDP offer from the viewer and send back an SDP answer.
     pub fn handle_offer(self: &Arc<Self>, sdp: String) {
         let mgr = self.clone();

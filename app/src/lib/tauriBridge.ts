@@ -436,3 +436,24 @@ export async function uninstallSystemService(): Promise<void> {
   if (!isTauriEnv()) return;
   await invoke("uninstall_system_service");
 }
+
+export async function writeLocalClipboardText(text: string): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    return await invoke<boolean>("write_local_clipboard_text", { text });
+  } catch {
+    return false;
+  }
+}
+
+export async function saveClipboardFileToLocal(
+  fileName: string,
+  dataB64: string,
+  copyToClipboard = true
+): Promise<string> {
+  return invoke<string>("save_clipboard_file_to_local", {
+    fileName,
+    dataB64,
+    copyToClipboard,
+  });
+}

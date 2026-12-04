@@ -259,13 +259,18 @@ export class RemoteViewerClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      this.cb.onStatus("waiting_approval", "Esperando respuesta del equipo remoto...");
+      const cleanPin = params.pin?.trim() ? params.pin.trim() : null;
+      if (cleanPin) {
+        this.cb.onStatus("connecting", "Verificando PIN/contraseña...");
+      } else {
+        this.cb.onStatus("waiting_approval", "Esperando respuesta del equipo remoto...");
+      }
       ws.send(
         JSON.stringify({
           type: "connect_request",
           target_device_id: params.targetDeviceId,
           viewer_name: params.viewerName,
-          pin: params.pin?.trim() ? params.pin.trim() : null,
+          pin: cleanPin,
           public_key: this.keyPair!.publicKeyB64,
           auth_token: params.authToken || null,
         })

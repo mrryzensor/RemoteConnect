@@ -424,6 +424,13 @@ enum HeadlessIpcCmd {
         accepted: bool,
         permissions: SessionPermissions,
     },
+    UpdateAccess {
+        pin: String,
+        pin_enabled: bool,
+        custom_password: Option<String>,
+        custom_password_enabled: bool,
+        default_permissions: SessionPermissions,
+    },
 }
 
 struct DesktopState {
@@ -1882,6 +1889,86 @@ fn update_server_settings(
 }
 
 #[tauri::command]
+fn write_local_clipboard_text(text: String) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        return remoteconnect_agent::clipboard::set_clipboard_text(&text);
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = text;
+        false
+    }
+}
+
+#[tauri::command]
+fn save_clipboard_file_to_local(
+    file_name: String,
+    data_b64: String,
+    copy_to_clipboard: bool,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let safe_name: String = file_name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let final_name = if safe_name.trim().is_empty() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("remote-file-{}", ts)
+    } else {
+        safe_name
+    };
+    let bytes = B64
+        .decode(data_b64.as_bytes())
+        .map_err(|e| format!("Invalid file payload: {}", e))?;
+
+    #[cfg(not(target_os = "android"))]
+    let base_dir = remoteconnect_agent::files::default_download_dir().join("RemoteConnect");
+    #[cfg(target_os = "android")]
+    let base_dir = std::env::temp_dir().join("RemoteConnect");
+
+    fs::create_dir_all(&base_dir)
+        .map_err(|e| format!("No se pudo crear carpeta de descargas: {}", e))?;
+
+    let mut target = base_dir.join(&final_name);
+    if target.exists() {
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        let ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{}", e))
+            .unwrap_or_default();
+        for idx in 1..=999 {
+            let candidate = base_dir.join(format!("{} ({}){}", stem, idx, ext));
+            if !candidate.exists() {
+                target = candidate;
+                break;
+            }
+        }
+    }
+
+    fs::write(&target, &bytes).map_err(|e| format!("Error guardando archivo: {}", e))?;
+    let path_str = target.to_string_lossy().to_string();
+
+    #[cfg(not(target_os = "android"))]
+    if copy_to_clipboard {
+        let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+    }
+
+    Ok(path_str)
+}
+
+#[tauri::command]
 fn update_access_settings(
     state: State<'_, DesktopState>,
     pin: String,
@@ -1890,9 +1977,10 @@ fn update_access_settings(
     custom_password_enabled: bool,
     default_permissions: SessionPermissions,
 ) -> AppConfig {
-    let clean_pw = custom_password.filter(|p| !p.is_empty());
+    let clean_pw = custom_password.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    let clean_pin = pin.trim().to_string();
     let mut cfg = state.config.lock().unwrap();
-    cfg.pin = pin.clone();
+    cfg.pin = clean_pin.clone();
     cfg.pin_enabled = pin_enabled;
     cfg.custom_password = clean_pw.clone();
     cfg.custom_password_enabled = custom_password_enabled;
@@ -1901,12 +1989,20 @@ fn update_access_settings(
 
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.update_access(
-            pin,
+            clean_pin,
             pin_enabled,
             clean_pw,
             custom_password_enabled,
             default_permissions,
         );
+    } else {
+        state.send_ipc(&HeadlessIpcCmd::UpdateAccess {
+            pin: clean_pin,
+            pin_enabled,
+            custom_password: clean_pw,
+            custom_password_enabled,
+            default_permissions,
+        });
     }
     cfg.clone()
 }
@@ -1923,6 +2019,14 @@ fn regenerate_pin(state: State<'_, DesktopState>) -> AppConfig {
         let perms = cfg.default_permissions;
         if let Some(handle) = state.agent.lock().unwrap().as_ref() {
             handle.update_access(new_pin, pin_enabled, custom_pw, custom_pw_enabled, perms);
+        } else {
+            state.send_ipc(&HeadlessIpcCmd::UpdateAccess {
+                pin: new_pin,
+                pin_enabled,
+                custom_password: custom_pw,
+                custom_password_enabled: custom_pw_enabled,
+                default_permissions: perms,
+            });
         }
     }
     cfg.save();
@@ -2180,6 +2284,21 @@ pub fn run() {
                                                                         permissions,
                                                                     );
                                                                 }
+                                                                HeadlessIpcCmd::UpdateAccess {
+                                                                    pin,
+                                                                    pin_enabled,
+                                                                    custom_password,
+                                                                    custom_password_enabled,
+                                                                    default_permissions,
+                                                                } => {
+                                                                    h.update_access(
+                                                                        pin,
+                                                                        pin_enabled,
+                                                                        custom_password,
+                                                                        custom_password_enabled,
+                                                                        default_permissions,
+                                                                    );
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2195,7 +2314,7 @@ pub fn run() {
                 }
 
                 // Forward all events to local UI clients and periodically sync PIN/password edits
-                let mut reload_interval = tokio::time::interval(std::time::Duration::from_secs(4));
+                let mut reload_interval = tokio::time::interval(std::time::Duration::from_secs(1));
                 loop {
                     tokio::select! {
                         Some(ev) = ev_rx.recv() => {
@@ -2538,6 +2657,8 @@ pub fn run() {
             update_server_settings,
             update_access_settings,
             regenerate_pin,
+            write_local_clipboard_text,
+            save_clipboard_file_to_local,
             respond_incoming_request,
             disconnect_host_session,
             save_device,
