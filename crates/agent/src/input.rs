@@ -231,6 +231,18 @@ impl InputController {
         }
     }
 
+    /// Release all modifier keys so a disconnected or blurred session NEVER leaves Win/Ctrl/Alt/Shift stuck!
+    pub fn release_all_modifiers(&mut self) {
+        let _ = self.enigo.key(Key::Meta, Direction::Release);
+        let _ = self.enigo.key(Key::Control, Direction::Release);
+        let _ = self.enigo.key(Key::Alt, Direction::Release);
+        let _ = self.enigo.key(Key::Shift, Direction::Release);
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self.enigo.key(Key::RMenu, Direction::Release);
+        }
+    }
+
     /// Synthesize Ctrl+V (or Cmd+V on macOS) so a clipboard-transferred file pastes directly.
     pub fn trigger_paste(&mut self) {
         #[cfg(target_os = "windows")]
@@ -317,6 +329,14 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
         "F11" => Some(Key::F11),
         "F12" => Some(Key::F12),
         _ => {
+            // Single non-ASCII printable characters (e.g. áéíóúñ¿¡ on Spanish keyboards)
+            // should always be injected via Unicode so dead-key/accented typing works accurately.
+            let mut chars = key.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next()) {
+                if !ch.is_ascii() {
+                    return Some(Key::Unicode(ch));
+                }
+            }
             // Map physical KeyA..KeyZ & Digit0..Digit9 directly to Windows Virtual Keys
             // so Ctrl+C / Ctrl+V / Win+R / Alt+... combos work reliably from Android & Desktop!
             #[cfg(target_os = "windows")]
@@ -334,8 +354,8 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
                     }
                 }
             }
-            let mut chars = key.chars();
-            if let (Some(ch), None) = (chars.next(), chars.next()) {
+            let mut chars2 = key.chars();
+            if let (Some(ch), None) = (chars2.next(), chars2.next()) {
                 Some(Key::Unicode(ch))
             } else {
                 None

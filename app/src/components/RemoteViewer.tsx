@@ -1609,6 +1609,78 @@ export function RemoteViewer({
     );
   };
 
+  // Track modifier keys currently pressed on the remote PC so losing window focus (e.g. pressing
+  // Windows key or Alt+Tab) NEVER leaves Meta/Ctrl/Alt/Shift stuck down on the remote host!
+  const remoteHeldModsRef = useRef<{
+    ctrl: boolean;
+    shift: boolean;
+    alt: boolean;
+    altGr: boolean;
+    meta: boolean;
+  }>({ ctrl: false, shift: false, alt: false, altGr: false, meta: false });
+
+  const releaseAllRemoteModifiers = () => {
+    const client = clientRef.current;
+    const held = remoteHeldModsRef.current;
+    if (held.meta) {
+      held.meta = false;
+      client?.sendKeyEvent("MetaLeft", "Meta", false);
+    }
+    if (held.ctrl) {
+      held.ctrl = false;
+      client?.sendKeyEvent("ControlLeft", "Control", false);
+    }
+    if (held.alt) {
+      held.alt = false;
+      client?.sendKeyEvent("AltLeft", "Alt", false);
+    }
+    if (held.altGr) {
+      held.altGr = false;
+      client?.sendKeyEvent("AltRight", "AltGraph", false);
+    }
+    if (held.shift) {
+      held.shift = false;
+      client?.sendKeyEvent("ShiftLeft", "Shift", false);
+    }
+  };
+
+  useEffect(() => {
+    const onBlur = () => releaseAllRemoteModifiers();
+    const onVis = () => {
+      if (document.hidden) releaseAllRemoteModifiers();
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVis);
+      releaseAllRemoteModifiers();
+    };
+  }, []);
+
+  // In desktop fullscreen, use the Keyboard Lock API so Windows key & Alt+Tab go directly
+  // to the remote PC instead of opening the local Start Menu!
+  useEffect(() => {
+    if (isTouchDevice) return;
+    const kbd = (
+      navigator as unknown as {
+        keyboard?: {
+          lock?: (keys?: string[]) => Promise<void>;
+          unlock?: () => void;
+        };
+      }
+    ).keyboard;
+    if (!kbd) return;
+    if (isFullscreen) {
+      kbd.lock?.(["MetaLeft", "MetaRight", "AltLeft", "AltRight", "Tab"]).catch(() => {});
+    } else {
+      kbd.unlock?.();
+    }
+    return () => {
+      kbd.unlock?.();
+    };
+  }, [isFullscreen, isTouchDevice]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (showFiles || status !== "connected" || isEditableTarget(e.target)) return;
     clientRef.current?.resumeAudio();
@@ -1630,6 +1702,43 @@ export function RemoteViewer({
 
     if (!permissions.allow_input) return;
     e.preventDefault();
+
+    // Self-healing modifier reconciliation: if a previous keyup was missed (e.g. OS stole focus on
+    // Windows key), release any stale remote modifier BEFORE forwarding this key!
+    const held = remoteHeldModsRef.current;
+    const isMetaKey = e.code === "MetaLeft" || e.code === "MetaRight" || e.key === "Meta";
+    const isCtrlKey = e.code === "ControlLeft" || e.code === "ControlRight";
+    const isAltLeft = e.code === "AltLeft";
+    const isAltRight = e.code === "AltRight";
+    const isShiftKey = e.code === "ShiftLeft" || e.code === "ShiftRight";
+
+    if (held.meta && !e.metaKey && !isMetaKey) {
+      held.meta = false;
+      clientRef.current?.sendKeyEvent("MetaLeft", "Meta", false);
+    }
+    if (held.ctrl && !e.ctrlKey && !isCtrlKey) {
+      held.ctrl = false;
+      clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+    }
+    if (held.alt && !e.altKey && !isAltLeft) {
+      held.alt = false;
+      clientRef.current?.sendKeyEvent("AltLeft", "Alt", false);
+    }
+    if (held.altGr && !e.altKey && !isAltRight) {
+      held.altGr = false;
+      clientRef.current?.sendKeyEvent("AltRight", "AltGraph", false);
+    }
+    if (held.shift && !e.shiftKey && !isShiftKey) {
+      held.shift = false;
+      clientRef.current?.sendKeyEvent("ShiftLeft", "Shift", false);
+    }
+
+    if (isMetaKey) held.meta = true;
+    else if (isCtrlKey) held.ctrl = true;
+    else if (isAltLeft) held.alt = true;
+    else if (isAltRight) held.altGr = true;
+    else if (isShiftKey) held.shift = true;
+
     clientRef.current?.sendKeyEvent(e.code, e.key, true);
   };
 
@@ -1639,6 +1748,12 @@ export function RemoteViewer({
       return;
     }
     e.preventDefault();
+    const held = remoteHeldModsRef.current;
+    if (e.code === "MetaLeft" || e.code === "MetaRight" || e.key === "Meta") held.meta = false;
+    else if (e.code === "ControlLeft" || e.code === "ControlRight") held.ctrl = false;
+    else if (e.code === "AltLeft") held.alt = false;
+    else if (e.code === "AltRight") held.altGr = false;
+    else if (e.code === "ShiftLeft" || e.code === "ShiftRight") held.shift = false;
     clientRef.current?.sendKeyEvent(e.code, e.key, false);
   };
 

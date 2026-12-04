@@ -227,6 +227,7 @@ enum InputAction {
         pressed: bool,
     },
     TriggerPaste,
+    ReleaseAllModifiers,
 }
 
 fn spawn_input_worker() -> std::sync::mpsc::Sender<InputAction> {
@@ -295,6 +296,7 @@ fn spawn_input_worker() -> std::sync::mpsc::Sender<InputAction> {
                     ctrl.key_event(&code, &key, pressed)
                 }
                 InputAction::TriggerPaste => ctrl.trigger_paste(),
+                InputAction::ReleaseAllModifiers => ctrl.release_all_modifiers(),
             }
         }
     });
@@ -573,6 +575,7 @@ async fn handle_connection(
                     }
                     Some(AgentCommand::DisconnectSession { session_id }) => {
                         if let Some(mut s) = sessions.remove(&session_id) {
+                            let _ = input_tx.send(InputAction::ReleaseAllModifiers);
                             s.settings.active.store(false, Ordering::Relaxed);
                             s.settings.voice_active.store(false, Ordering::Relaxed);
                             if let Ok(mut vp) = s.settings.voice_player.lock() {
@@ -818,6 +821,7 @@ async fn handle_connection(
 
                         SignalMessage::Disconnect { session_id, reason } => {
                             if let Some(mut s) = sessions.remove(&session_id) {
+                                let _ = input_tx.send(InputAction::ReleaseAllModifiers);
                                 s.settings.active.store(false, Ordering::Relaxed);
                                 s.settings.voice_active.store(false, Ordering::Relaxed);
                                 if let Ok(mut vp) = s.settings.voice_player.lock() {
