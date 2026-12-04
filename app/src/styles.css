@@ -243,7 +243,7 @@ input::placeholder {
    ============================================================ */
 .app-shell {
   display: grid;
-  grid-template-columns: clamp(290px, 24vw, 350px) minmax(0, 1fr);
+  grid-template-columns: clamp(305px, 25vw, 350px) minmax(0, 1fr);
   height: 100%;
   width: 100%;
   overflow: hidden;
@@ -392,11 +392,12 @@ input::placeholder {
 
 .id-value {
   font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: 22px;
+  font-size: clamp(18px, 1.75vw, 22px);
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .pin-row {
@@ -860,10 +861,27 @@ input::placeholder {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--success-text);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.active-host-banner > span {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-host-banner > button {
+  flex-shrink: 0;
 }
 
 /* ============================================================
@@ -1812,11 +1830,14 @@ body.widget-transparent #root {
   height: 44px;
   min-height: 44px;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 0 8px 0 12px;
+  padding: 0 8px 0 10px;
   cursor: move;
 }
 
@@ -2038,9 +2059,10 @@ body.widget-transparent #root {
 .host-widget-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 .host-widget-dot {
@@ -2087,6 +2109,8 @@ body.widget-transparent #root {
 .host-widget-text {
   font-size: 12px;
   font-weight: 600;
+  min-width: 0;
+  flex: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2097,13 +2121,15 @@ body.widget-transparent #root {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 9px;
+  padding: 4px 8px;
   border-radius: 6px;
   background: rgba(239, 68, 68, 0.2);
   border: 1px solid rgba(239, 68, 68, 0.45);
   color: #fca5a5;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   flex-shrink: 0;
   transition: background-color 0.15s ease, color 0.15s ease;

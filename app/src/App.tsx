@@ -1113,7 +1113,7 @@ function MainApp() {
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {hostSessions.map((s) => (
                 <div key={s.session_id} className="active-host-banner">
-                  <span>En control: {s.viewer_name}</span>
+                  <span title={`En control: ${s.viewer_name}`}>En control: {s.viewer_name}</span>
                   <button
                     className="btn btn-danger btn-sm"
                     onClick={() => disconnectHostSession(s.session_id)}
