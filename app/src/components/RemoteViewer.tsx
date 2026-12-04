@@ -391,6 +391,10 @@ export function RemoteViewer({
               viewerName,
               pin: activePinRef.current,
               authToken,
+              turnUrls: effectivePrefs.turn_urls,
+              turnUsername: effectivePrefs.turn_username,
+              turnCredential: effectivePrefs.turn_credential,
+              forceTurnRelay: effectivePrefs.force_turn_relay,
             });
           }, 4000);
           return;
@@ -661,6 +665,10 @@ export function RemoteViewer({
       viewerName,
       pin: activePinRef.current,
       authToken,
+      turnUrls: effectivePrefs.turn_urls,
+      turnUsername: effectivePrefs.turn_username,
+      turnCredential: effectivePrefs.turn_credential,
+      forceTurnRelay: effectivePrefs.force_turn_relay,
     });
 
     return () => {
@@ -709,6 +717,10 @@ export function RemoteViewer({
         viewerName,
         pin: cleanPin,
         authToken,
+        turnUrls: effectivePrefs.turn_urls,
+        turnUsername: effectivePrefs.turn_username,
+        turnCredential: effectivePrefs.turn_credential,
+        forceTurnRelay: effectivePrefs.force_turn_relay,
       });
     }
   }, [pin, serverUrl, targetDeviceId, viewerName, authToken]);
@@ -2952,6 +2964,10 @@ export function RemoteViewer({
                     viewerName,
                     pin: cleanPin || undefined,
                     authToken,
+                    turnUrls: effectivePrefs.turn_urls,
+                    turnUsername: effectivePrefs.turn_username,
+                    turnCredential: effectivePrefs.turn_credential,
+                    forceTurnRelay: effectivePrefs.force_turn_relay,
                   });
                 }}
                 style={{
@@ -3027,6 +3043,10 @@ export function RemoteViewer({
                           viewerName,
                           pin: undefined,
                           authToken,
+                          turnUrls: effectivePrefs.turn_urls,
+                          turnUsername: effectivePrefs.turn_username,
+                          turnCredential: effectivePrefs.turn_credential,
+                          forceTurnRelay: effectivePrefs.force_turn_relay,
                         });
                       }}
                     >

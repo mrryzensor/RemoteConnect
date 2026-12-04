@@ -13,7 +13,15 @@ use tower_http::{
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::ServerState;
+use crate::state::{IceConfig, ServerState};
+
+fn parse_csv_urls(raw: Option<String>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split([',', ';', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -32,6 +40,30 @@ struct Args {
     /// Optional path to serve the built web UI (e.g., app/dist)
     #[arg(long, env = "REMOTECONNECT_WEB_DIR")]
     web_dir: Option<PathBuf>,
+
+    /// Optional comma-separated STUN URLs distributed to clients
+    #[arg(long, env = "REMOTECONNECT_STUN_URLS")]
+    stun_urls: Option<String>,
+
+    /// Optional comma-separated TURN/TURNS URLs distributed to clients for VPN/symmetric NAT traversal
+    #[arg(long, env = "REMOTECONNECT_TURN_URLS")]
+    turn_urls: Option<String>,
+
+    /// Optional static TURN username
+    #[arg(long, env = "REMOTECONNECT_TURN_USERNAME")]
+    turn_username: Option<String>,
+
+    /// Optional static TURN credential/password
+    #[arg(long, env = "REMOTECONNECT_TURN_CREDENTIAL")]
+    turn_credential: Option<String>,
+
+    /// Optional coturn/eturnal shared auth secret (generates time-limited HMAC-SHA1 TURN credentials)
+    #[arg(long, env = "REMOTECONNECT_TURN_SECRET")]
+    turn_secret: Option<String>,
+
+    /// TTL in seconds for ephemeral TURN credentials generated from --turn-secret
+    #[arg(long, default_value_t = 43200, env = "REMOTECONNECT_TURN_TTL_SECS")]
+    turn_ttl_secs: u64,
 }
 
 #[tokio::main]
@@ -43,7 +75,16 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    let state = ServerState::new(args.auth_token.clone());
+    let ice = IceConfig {
+        stun_urls: parse_csv_urls(args.stun_urls),
+        turn_urls: parse_csv_urls(args.turn_urls),
+        turn_username: args.turn_username.filter(|s| !s.trim().is_empty()),
+        turn_credential: args.turn_credential.filter(|s| !s.trim().is_empty()),
+        turn_secret: args.turn_secret.filter(|s| !s.trim().is_empty()),
+        turn_ttl_secs: args.turn_ttl_secs.max(60),
+    };
+    let turn_enabled = ice.is_turn_configured();
+    let state = ServerState::new(args.auth_token.clone(), ice);
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
@@ -52,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut app = Router::new()
         .route("/api/health", get(handlers::health))
+        .route("/api/ice-servers", get(handlers::ice_servers))
         .route("/api/devices/{id}/status", get(handlers::device_status))
         .route("/ws", get(handlers::ws_handler))
         .layer(cors)
@@ -73,6 +115,9 @@ async fn main() -> anyhow::Result<()> {
         info!("Server authentication token is ENABLED");
     } else {
         info!("Server running in open mode (use --auth-token to restrict access)");
+    }
+    if turn_enabled {
+        info!("TURN relay distribution is ENABLED for VPN/symmetric NAT traversal");
     }
 
     axum::serve(listener, app).await?;

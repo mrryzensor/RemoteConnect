@@ -398,6 +398,13 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 default_permissions: self.cfg.default_permissions,
                 auto_accept: false,
                 auth_token: self.cfg.auth_token.clone(),
+                custom_turn_urls: Some(self.cfg.preferences.turn_urls.clone())
+                    .filter(|s| !s.trim().is_empty()),
+                custom_turn_username: Some(self.cfg.preferences.turn_username.clone())
+                    .filter(|s| !s.trim().is_empty()),
+                custom_turn_credential: Some(self.cfg.preferences.turn_credential.clone())
+                    .filter(|s| !s.trim().is_empty()),
+                force_turn_relay: self.cfg.preferences.force_turn_relay,
             };
 
             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -511,6 +518,13 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                     initial_bitrate_kbps: self.cfg.preferences.default_bitrate_kbps.max(4000),
                     initial_scale: self.cfg.preferences.default_scale,
                     mute_audio_on_connect: self.cfg.preferences.mute_audio_on_connect,
+                    custom_turn_urls: Some(self.cfg.preferences.turn_urls.clone())
+                        .filter(|s| !s.trim().is_empty()),
+                    custom_turn_username: Some(self.cfg.preferences.turn_username.clone())
+                        .filter(|s| !s.trim().is_empty()),
+                    custom_turn_credential: Some(self.cfg.preferences.turn_credential.clone())
+                        .filter(|s| !s.trim().is_empty()),
+                    force_turn_relay: self.cfg.preferences.force_turn_relay,
                 },
                 move || ctx_c.request_repaint(),
             );
@@ -2445,6 +2459,22 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     egui::TextEdit::singleline(&mut self.auth_token_draft)
                                         .password(true),
                                 );
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.label("Túnel VPN / Servidor Relay TURN (opcional):");
+                                ui.label("URLs TURN (ej. turn:host:3478, turns:host:443?transport=tcp):");
+                                ui.text_edit_singleline(&mut self.prefs_draft.turn_urls);
+                                ui.label("Usuario TURN:");
+                                ui.text_edit_singleline(&mut self.prefs_draft.turn_username);
+                                ui.label("Contraseña / Credential TURN:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.prefs_draft.turn_credential)
+                                        .password(true),
+                                );
+                                ui.checkbox(
+                                    &mut self.prefs_draft.force_turn_relay,
+                                    "Forzar modo Relay TURN (para VPNs estrictas)",
+                                );
                             }
                         }
 
@@ -2465,7 +2495,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 }
                                 let server_changed =
                                     self.server_url_draft.trim() != self.cfg.server_url
-                                        || self.device_name_draft.trim() != self.cfg.device_name;
+                                        || self.device_name_draft.trim() != self.cfg.device_name
+                                        || self.prefs_draft.turn_urls != self.cfg.preferences.turn_urls
+                                        || self.prefs_draft.turn_username
+                                            != self.cfg.preferences.turn_username
+                                        || self.prefs_draft.turn_credential
+                                            != self.cfg.preferences.turn_credential
+                                        || self.prefs_draft.force_turn_relay
+                                            != self.cfg.preferences.force_turn_relay;
                                 self.cfg.preferences = self.prefs_draft.clone();
                                 self.cfg.server_url = self.server_url_draft.trim().to_string();
                                 self.cfg.device_name = self.device_name_draft.trim().to_string();

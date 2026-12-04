@@ -158,6 +158,14 @@ pub struct UserPreferences {
     pub toast_text_color: String,
     #[serde(default = "default_toast_duration_ms")]
     pub toast_duration_ms: u32,
+    #[serde(default)]
+    pub turn_urls: String,
+    #[serde(default)]
+    pub turn_username: String,
+    #[serde(default)]
+    pub turn_credential: String,
+    #[serde(default)]
+    pub force_turn_relay: bool,
 }
 
 impl Default for UserPreferences {
@@ -186,6 +194,10 @@ impl Default for UserPreferences {
             toast_accent_color: String::new(),
             toast_text_color: String::new(),
             toast_duration_ms: default_toast_duration_ms(),
+            turn_urls: String::new(),
+            turn_username: String::new(),
+            turn_credential: String::new(),
+            force_turn_relay: false,
         }
     }
 }
@@ -846,6 +858,12 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
         custom_password_enabled: cfg.custom_password_enabled,
         default_permissions: cfg.default_permissions,
         auth_token: cfg.auth_token.clone(),
+        custom_turn_urls: Some(cfg.preferences.turn_urls.clone()).filter(|s| !s.trim().is_empty()),
+        custom_turn_username: Some(cfg.preferences.turn_username.clone())
+            .filter(|s| !s.trim().is_empty()),
+        custom_turn_credential: Some(cfg.preferences.turn_credential.clone())
+            .filter(|s| !s.trim().is_empty()),
+        force_turn_relay: cfg.preferences.force_turn_relay,
     };
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -1096,6 +1114,12 @@ fn spawn_embedded_agent(app: &AppHandle, state: &DesktopState) {
         default_permissions: cfg.default_permissions,
         auto_accept: false,
         auth_token: cfg.auth_token.clone(),
+        custom_turn_urls: Some(cfg.preferences.turn_urls.clone()).filter(|s| !s.trim().is_empty()),
+        custom_turn_username: Some(cfg.preferences.turn_username.clone())
+            .filter(|s| !s.trim().is_empty()),
+        custom_turn_credential: Some(cfg.preferences.turn_credential.clone())
+            .filter(|s| !s.trim().is_empty()),
+        force_turn_relay: cfg.preferences.force_turn_relay,
     };
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -1832,11 +1856,21 @@ fn update_preferences(
     }
 
     let pos = preferences.widget_position.clone();
-    let mut cfg = state.config.lock().unwrap();
-    cfg.preferences = preferences.clone();
-    cfg.save();
-    let out = cfg.clone();
-    drop(cfg);
+    let network_changed = {
+        let mut cfg = state.config.lock().unwrap();
+        let changed = cfg.preferences.turn_urls != preferences.turn_urls
+            || cfg.preferences.turn_username != preferences.turn_username
+            || cfg.preferences.turn_credential != preferences.turn_credential
+            || cfg.preferences.force_turn_relay != preferences.force_turn_relay;
+        cfg.preferences = preferences.clone();
+        cfg.save();
+        changed
+    };
+    let out = state.config.lock().unwrap().clone();
+
+    if network_changed {
+        spawn_embedded_agent(&app, &state);
+    }
 
     let _ = app.emit("preferences-updated", &preferences);
     #[cfg(not(target_os = "android"))]
@@ -2388,6 +2422,13 @@ pub fn run() {
                         default_permissions: cfg.default_permissions,
                         auto_accept: false,
                         auth_token: cfg.auth_token.clone(),
+                        custom_turn_urls: Some(cfg.preferences.turn_urls.clone())
+                            .filter(|s| !s.trim().is_empty()),
+                        custom_turn_username: Some(cfg.preferences.turn_username.clone())
+                            .filter(|s| !s.trim().is_empty()),
+                        custom_turn_credential: Some(cfg.preferences.turn_credential.clone())
+                            .filter(|s| !s.trim().is_empty()),
+                        force_turn_relay: cfg.preferences.force_turn_relay,
                     },
                     ev_tx,
                 );

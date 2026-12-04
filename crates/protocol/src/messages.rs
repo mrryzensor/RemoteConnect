@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+/// ICE (STUN/TURN) server entry distributed by the signaling server for NAT/VPN traversal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IceServerConfig {
+    pub urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
 /// Top-level messages exchanged over the WebSocket connection between
 /// clients (Host Agents or Viewers) and the Rust Relay/Signaling Server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +30,9 @@ pub enum SignalMessage {
     Registered {
         device_id: String,
         server_version: String,
+        /// Optional STUN/TURN servers distributed by the signaling server for VPN/NAT traversal.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ice_servers: Vec<IceServerConfig>,
     },
 
     /// Viewer requests a remote session with a target host.
@@ -66,6 +79,9 @@ pub enum SignalMessage {
         displays: Vec<DisplayInfo>,
         #[serde(default)]
         permissions: SessionPermissions,
+        /// Optional STUN/TURN servers distributed by the signaling server for VPN/NAT traversal.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ice_servers: Vec<IceServerConfig>,
     },
 
     /// End-to-end encrypted payload relayed blindly by the server between Host and Viewer.

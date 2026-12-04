@@ -5,6 +5,7 @@ import {
   type ClipboardFileInfo,
   type DisplayInfo,
   type FileEntry,
+  type IceServerConfig,
   type SessionPermissions,
 } from "../types";
 import { base64ToBytes, bytesToBase64, E2eKeyPair, E2eSession } from "./crypto";
@@ -76,7 +77,12 @@ export class RemoteViewerClient {
     viewerName: string;
     pin?: string;
     authToken?: string | null;
+    turnUrls?: string;
+    turnUsername?: string;
+    turnCredential?: string;
+    forceTurnRelay?: boolean;
   } | null = null;
+  private serverIceServers: IceServerConfig[] = [];
 
   // WebCodecs hardware-accelerated H.264 decoder
   private videoDecoder: VideoDecoder | null = null;
@@ -260,6 +266,10 @@ export class RemoteViewerClient {
     viewerName: string;
     pin?: string;
     authToken?: string | null;
+    turnUrls?: string;
+    turnUsername?: string;
+    turnCredential?: string;
+    forceTurnRelay?: boolean;
   }): Promise<void> {
     this.cleanupConnectionOnly();
     this.manualDisconnect = false;
@@ -477,6 +487,9 @@ export class RemoteViewerClient {
           return;
         }
         this.sessionId = sessionId;
+        this.serverIceServers = Array.isArray(msg.ice_servers)
+          ? (msg.ice_servers as IceServerConfig[])
+          : [];
         this.e2e = await this.keyPair.deriveSession(hostPub, sessionId);
         await this.initVideoDecoder();
         // Always negotiate direct WebRTC P2P — server is used strictly for registration & signaling
@@ -596,21 +609,94 @@ export class RemoteViewerClient {
     }
   }
 
+  private buildRtcConfiguration(): { config: RTCConfiguration; hasTurn: boolean } {
+    const iceServers: RTCIceServer[] = [
+      {
+        urls: [
+          "stun:stun.cloudflare.com:3478",
+          "stun:stun.l.google.com:19302",
+          "stun:stun1.l.google.com:19302",
+          "stun:stun2.l.google.com:19302",
+          "stun:stun3.l.google.com:19302",
+        ],
+      },
+    ];
+    let hasTurn = false;
+
+    const pushIceEntry = (
+      urls: string[],
+      username?: string | null,
+      credential?: string | null
+    ) => {
+      const stunUrls: string[] = [];
+      const turnUrls: string[] = [];
+      for (const raw of urls) {
+        const u = raw.trim();
+        if (!u) continue;
+        const lower = u.toLowerCase();
+        if (lower.startsWith("stun:") || lower.startsWith("stuns:")) {
+          stunUrls.push(u);
+        } else if (lower.startsWith("turn:") || lower.startsWith("turns:")) {
+          turnUrls.push(u);
+        }
+      }
+      if (stunUrls.length > 0) {
+        iceServers.push({ urls: stunUrls });
+      }
+      const user = (username ?? "").trim();
+      const cred = (credential ?? "").trim();
+      if (turnUrls.length > 0 && user && cred) {
+        hasTurn = true;
+        iceServers.push({
+          urls: turnUrls,
+          username: user,
+          credential: cred,
+        });
+      }
+    };
+
+    const customTurnRaw = this.lastConnectParams?.turnUrls ?? "";
+    if (customTurnRaw.trim()) {
+      const parsed = customTurnRaw
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parsed.length > 0) {
+        pushIceEntry(
+          parsed,
+          this.lastConnectParams?.turnUsername,
+          this.lastConnectParams?.turnCredential
+        );
+      }
+    }
+
+    for (const srv of this.serverIceServers) {
+      if (Array.isArray(srv.urls) && srv.urls.length > 0) {
+        pushIceEntry(srv.urls, srv.username, srv.credential);
+      }
+    }
+
+    const forceRelay =
+      hasTurn &&
+      (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 2);
+
+    return {
+      hasTurn,
+      config: {
+        iceServers,
+        iceCandidatePoolSize: 2,
+        iceTransportPolicy: forceRelay ? "relay" : "all",
+      },
+    };
+  }
+
   private async startP2pNegotiation() {
     if (typeof RTCPeerConnection === "undefined") return;
     this.closeP2p();
 
     try {
-      const pc = new RTCPeerConnection({
-        iceServers: [
-          {
-            urls: [
-              "stun:stun.cloudflare.com:3478",
-              "stun:stun.l.google.com:19302",
-            ],
-          },
-        ],
-      });
+      const { config, hasTurn } = this.buildRtcConfiguration();
+      const pc = new RTCPeerConnection(config);
       this.rtcPc = pc;
 
       pc.onicecandidate = (ev) => {
@@ -624,36 +710,46 @@ export class RemoteViewerClient {
         }
       };
 
-      pc.onconnectionstatechange = () => {
+      const handleFatalFailure = () => {
+        if (this.rtcPc !== pc) return;
+        const wasConnected = this.p2pMediaReady;
+        this.closeP2p();
         if (
-          pc.connectionState === "failed" ||
-          pc.connectionState === "disconnected" ||
-          pc.connectionState === "closed"
+          !this.manualDisconnect &&
+          this.ws?.readyState === WebSocket.OPEN &&
+          this.sessionId &&
+          this.e2e
         ) {
-          if (this.rtcPc === pc) {
-            const wasConnected = this.p2pMediaReady;
-            this.closeP2p();
-            if (
-              !this.manualDisconnect &&
-              this.ws?.readyState === WebSocket.OPEN &&
-              this.sessionId &&
-              this.e2e
-            ) {
-              if (!wasConnected && this.p2pRetryCount < 3) {
-                this.p2pRetryCount++;
-                this.cb.onStatus(
-                  "connecting",
-                  `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
-                );
-                void this.startP2pNegotiation();
-              } else if (!wasConnected) {
-                this.cb.onStatus(
-                  "disconnected",
-                  "No se pudo establecer el túnel P2P directo. Verifica la red e intenta reconectar."
-                );
-              }
-            }
+          if (!wasConnected && this.p2pRetryCount < 3) {
+            this.p2pRetryCount++;
+            const viaTurn = hasTurn && this.p2pRetryCount >= 2;
+            this.cb.onStatus(
+              "connecting",
+              viaTurn
+                ? `Reintentando vía Relay TURN (${this.p2pRetryCount}/3)...`
+                : `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
+            );
+            void this.startP2pNegotiation();
+          } else if (!wasConnected) {
+            this.cb.onStatus(
+              "disconnected",
+              hasTurn
+                ? "No se pudo establecer el túnel P2P/TURN. Verifica la red o credenciales TURN e intenta reconectar."
+                : "No se pudo establecer el túnel P2P directo (el VPN o firewall puede bloquear UDP). Configura un servidor TURN en Configuración → Servidor y Red."
+            );
           }
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+          handleFatalFailure();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "failed") {
+          handleFatalFailure();
         }
       };
 
@@ -783,7 +879,7 @@ export class RemoteViewerClient {
       if (offer.sdp) {
         await this.sendEncryptedViaWs({ kind: "rtc_offer", sdp: offer.sdp });
       }
-      // Guard against stalled ICE/DTLS handshake (never hang infinitely on "Estableciendo túnel P2P")
+      // Guard against stalled ICE/DTLS handshake (12s window supports VPN RTT & TURN allocations)
       if (this.p2pNegotiationTimer !== null) {
         window.clearTimeout(this.p2pNegotiationTimer);
       }
@@ -799,20 +895,25 @@ export class RemoteViewerClient {
         ) {
           if (this.p2pRetryCount < 3) {
             this.p2pRetryCount++;
+            const viaTurn = hasTurn && this.p2pRetryCount >= 2;
             this.cb.onStatus(
               "connecting",
-              `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
+              viaTurn
+                ? `Reintentando vía Relay TURN (${this.p2pRetryCount}/3)...`
+                : `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
             );
             void this.startP2pNegotiation();
           } else {
             this.closeP2p();
             this.cb.onStatus(
               "disconnected",
-              "Tiempo de espera agotado al establecer túnel P2P. Pulsa Reintentar."
+              hasTurn
+                ? "Tiempo de espera agotado al establecer túnel P2P/TURN. Pulsa Reintentar."
+                : "Tiempo de espera agotado (si usas VPN o NAT estricto, configura un servidor TURN en Configuración → Servidor y Red)."
             );
           }
         }
-      }, 5500);
+      }, 12000);
     } catch (err) {
       console.warn("WebRTC P2P negotiation failed:", err);
       this.closeP2p();
@@ -848,12 +949,14 @@ export class RemoteViewerClient {
       const pair = selectedPair as { localCandidateId?: string; remoteCandidateId?: string };
       const remote = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId) : undefined;
       const local = pair.localCandidateId ? candidates.get(pair.localCandidateId) : undefined;
+      const isRelay = remote?.type === "relay" || local?.type === "relay";
       const isPrivateIp = (ip?: string) => {
         if (!ip) return false;
         return (
           ip.endsWith(".local") ||
           ip.startsWith("192.168.") ||
           ip.startsWith("10.") ||
+          ip.startsWith("100.") ||
           /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
           ip.startsWith("fe80:") ||
           ip.startsWith("fd") ||
@@ -862,11 +965,16 @@ export class RemoteViewerClient {
         );
       };
       const isLan =
-        (remote?.type === "host" && local?.type === "host") ||
-        isPrivateIp(remote?.ip);
-      if (isLan && this.rtcPc === pc && this.p2pMediaReady) {
-        this.cb.onTransportChange?.("p2p", true);
-        this.cb.onStatus("connected", "P2P Red Local (Ultra HD)");
+        !isRelay &&
+        ((remote?.type === "host" && local?.type === "host") || isPrivateIp(remote?.ip));
+      if (this.rtcPc === pc && this.p2pMediaReady) {
+        if (isRelay) {
+          this.cb.onTransportChange?.("p2p", false);
+          this.cb.onStatus("connected", "Túnel TURN Relay (E2E) activo");
+        } else if (isLan) {
+          this.cb.onTransportChange?.("p2p", true);
+          this.cb.onStatus("connected", "P2P Red Local (Ultra HD)");
+        }
       }
     } catch {
       // ignore stats errors on unsupported webviews

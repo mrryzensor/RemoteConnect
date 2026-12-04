@@ -87,6 +87,10 @@ async fn main() -> anyhow::Result<()> {
         default_permissions: SessionPermissions::default(),
         auto_accept: args.auto_accept,
         auth_token: args.auth_token,
+        custom_turn_urls: std::env::var("REMOTECONNECT_TURN_URLS").ok(),
+        custom_turn_username: std::env::var("REMOTECONNECT_TURN_USERNAME").ok(),
+        custom_turn_credential: std::env::var("REMOTECONNECT_TURN_CREDENTIAL").ok(),
+        force_turn_relay: false,
     };
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();

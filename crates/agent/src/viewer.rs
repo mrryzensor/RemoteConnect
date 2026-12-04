@@ -20,19 +20,18 @@ use remoteconnect_protocol::{
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::Message as WsMessage};
 use tracing::{info, warn};
-use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::RTCDataChannel;
-use webrtc::ice::mdns::MulticastDnsMode;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
-use webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
-use crate::p2p::{INPUT_PKT_MOUSE_MOVE, INPUT_PKT_READY_ACK};
+use crate::p2p::{
+    build_rtc_config, build_vpn_setting_engine, TurnOverrides, INPUT_PKT_MOUSE_MOVE,
+    INPUT_PKT_READY_ACK,
+};
 use crate::voice::{
     encode_voice_packet, spawn_mic_capture, OpusVoiceDecoder, OpusVoiceEncoder, VoicePlayer,
     PACKET_AUDIO_OPUS, PACKET_VOICE_OPUS, PACKET_VOICE_PCM,
@@ -92,6 +91,10 @@ pub struct NativeViewerConfig {
     pub initial_bitrate_kbps: u32,
     pub initial_scale: f32,
     pub mute_audio_on_connect: bool,
+    pub custom_turn_urls: Option<String>,
+    pub custom_turn_username: Option<String>,
+    pub custom_turn_credential: Option<String>,
+    pub force_turn_relay: bool,
 }
 
 enum ViewerCmd {
@@ -608,6 +611,7 @@ async fn run_viewer_session(
                                 host_name,
                                 displays,
                                 permissions,
+                                ice_servers,
                             } => {
                                 if !accepted {
                                     if let Ok(mut st) = state.lock() {
@@ -642,19 +646,15 @@ async fn run_viewer_session(
                                 repaint();
 
                                 // Establish direct WebRTC P2P DataChannels ("control" + "media")
-                                let mut se = SettingEngine::default();
-                                se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryAndGather);
+                                let se = build_vpn_setting_engine();
                                 let api = APIBuilder::new().with_setting_engine(se).build();
-                                let rtc_cfg = RTCConfiguration {
-                                    ice_servers: vec![RTCIceServer {
-                                        urls: vec![
-                                            "stun:stun.cloudflare.com:3478".into(),
-                                            "stun:stun.l.google.com:19302".into(),
-                                        ],
-                                        ..Default::default()
-                                    }],
-                                    ..Default::default()
+                                let turn_overrides = TurnOverrides {
+                                    custom_urls: cfg.custom_turn_urls.clone(),
+                                    custom_username: cfg.custom_turn_username.clone(),
+                                    custom_credential: cfg.custom_turn_credential.clone(),
+                                    force_relay: cfg.force_turn_relay,
                                 };
+                                let rtc_cfg = build_rtc_config(&ice_servers, &turn_overrides);
                                 let Ok(pc) = api.new_peer_connection(rtc_cfg).await else {
                                     break;
                                 };

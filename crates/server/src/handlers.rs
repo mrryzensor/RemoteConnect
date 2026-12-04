@@ -10,7 +10,7 @@ use axum::{
 };
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
-use remoteconnect_protocol::{normalize_device_id, SignalMessage};
+use remoteconnect_protocol::{normalize_device_id, IceServerConfig, SignalMessage};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -34,6 +34,7 @@ pub struct HealthResponse {
     pub online_hosts: usize,
     pub active_sessions: usize,
     pub auth_required: bool,
+    pub turn_configured: bool,
     pub total_rx_bytes: u64,
     pub total_tx_bytes: u64,
     pub avg_rx_bytes_per_sec: f64,
@@ -78,6 +79,7 @@ pub async fn health(State(state): State<Arc<ServerState>>) -> Json<HealthRespons
         online_hosts: state.hosts.len(),
         active_sessions: state.sessions.len(),
         auth_required: state.auth_token.is_some(),
+        turn_configured: state.ice.is_turn_configured(),
         total_rx_bytes: total_rx,
         total_tx_bytes: total_tx,
         avg_rx_bytes_per_sec: ((total_rx as f64 / denom) * 100.0).round() / 100.0,
@@ -89,6 +91,17 @@ pub async fn health(State(state): State<Arc<ServerState>>) -> Json<HealthRespons
             .rejected_oversized_relays
             .load(Ordering::Relaxed),
         process_rss_kb: read_process_rss_kb(),
+    })
+}
+
+#[derive(Serialize)]
+pub struct IceServersResponse {
+    pub ice_servers: Vec<IceServerConfig>,
+}
+
+pub async fn ice_servers(State(state): State<Arc<ServerState>>) -> Json<IceServersResponse> {
+    Json(IceServersResponse {
+        ice_servers: state.resolve_ice_servers(),
     })
 }
 
@@ -280,6 +293,7 @@ fn handle_signal_message(
                 &SignalMessage::Registered {
                     device_id: normalized,
                     server_version: env!("CARGO_PKG_VERSION").into(),
+                    ice_servers: state.resolve_ice_servers(),
                 },
             );
         }
@@ -388,6 +402,11 @@ fn handle_signal_message(
                         host_name,
                         displays,
                         permissions,
+                        ice_servers: if accepted {
+                            state.resolve_ice_servers()
+                        } else {
+                            Vec::new()
+                        },
                     },
                 );
             }

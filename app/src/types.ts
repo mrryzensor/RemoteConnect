@@ -67,6 +67,12 @@ export type ToastPosition =
 
 export type ToastStyle = "glass" | "solid" | "bordered" | "minimal";
 
+export interface IceServerConfig {
+  urls: string[];
+  username?: string | null;
+  credential?: string | null;
+}
+
 export interface UserPreferences {
   recordings_dir: string;
   minimize_to_tray: boolean;
@@ -91,6 +97,10 @@ export interface UserPreferences {
   toast_accent_color: string;
   toast_text_color: string;
   toast_duration_ms: number;
+  turn_urls: string;
+  turn_username: string;
+  turn_credential: string;
+  force_turn_relay: boolean;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -117,6 +127,10 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   toast_accent_color: "",
   toast_text_color: "",
   toast_duration_ms: 3500,
+  turn_urls: "",
+  turn_username: "",
+  turn_credential: "",
+  force_turn_relay: false,
 };
 
 export interface AppConfig {

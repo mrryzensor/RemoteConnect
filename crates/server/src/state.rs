@@ -2,12 +2,28 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::Message;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use hmac::{Hmac, Mac};
+use remoteconnect_protocol::IceServerConfig;
+use sha1::Sha1;
 use tokio::sync::mpsc;
+
+type HmacSha1 = Hmac<Sha1>;
+
+#[derive(Debug, Clone, Default)]
+pub struct IceConfig {
+    pub stun_urls: Vec<String>,
+    pub turn_urls: Vec<String>,
+    pub turn_username: Option<String>,
+    pub turn_credential: Option<String>,
+    pub turn_secret: Option<String>,
+    pub turn_ttl_secs: u64,
+}
 
 pub type OutboundTx = mpsc::UnboundedSender<Message>;
 
@@ -62,8 +78,17 @@ impl ServerMetrics {
     }
 }
 
+impl IceConfig {
+    pub fn is_turn_configured(&self) -> bool {
+        !self.turn_urls.is_empty()
+            && (self.turn_secret.is_some()
+                || (self.turn_username.is_some() && self.turn_credential.is_some()))
+    }
+}
+
 pub struct ServerState {
     pub auth_token: Option<String>,
+    pub ice: IceConfig,
     pub started_at: Instant,
     /// Online Host Agents indexed by normalized device_id.
     pub hosts: DashMap<String, HostPeer>,
@@ -74,14 +99,56 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    pub fn new(auth_token: Option<String>) -> Arc<Self> {
+    pub fn new(auth_token: Option<String>, ice: IceConfig) -> Arc<Self> {
         Arc::new(Self {
             auth_token,
+            ice,
             started_at: Instant::now(),
             hosts: DashMap::new(),
             sessions: DashMap::new(),
             metrics: ServerMetrics::new(),
         })
+    }
+
+    pub fn resolve_ice_servers(&self) -> Vec<IceServerConfig> {
+        let mut out = Vec::new();
+        if !self.ice.stun_urls.is_empty() {
+            out.push(IceServerConfig {
+                urls: self.ice.stun_urls.clone(),
+                username: None,
+                credential: None,
+            });
+        }
+        if !self.ice.turn_urls.is_empty() {
+            if let Some(secret) = &self.ice.turn_secret {
+                let expiry = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+                    + self.ice.turn_ttl_secs.max(60);
+                let username = format!("{}:rc", expiry);
+                if let Ok(mut mac) = HmacSha1::new_from_slice(secret.as_bytes()) {
+                    mac.update(username.as_bytes());
+                    let cred = base64::engine::general_purpose::STANDARD
+                        .encode(mac.finalize().into_bytes());
+                    out.push(IceServerConfig {
+                        urls: self.ice.turn_urls.clone(),
+                        username: Some(username),
+                        credential: Some(cred),
+                    });
+                }
+            } else if let (Some(user), Some(cred)) = (
+                self.ice.turn_username.as_ref(),
+                self.ice.turn_credential.as_ref(),
+            ) {
+                out.push(IceServerConfig {
+                    urls: self.ice.turn_urls.clone(),
+                    username: Some(user.clone()),
+                    credential: Some(cred.clone()),
+                });
+            }
+        }
+        out
     }
 
     pub fn verify_token(&self, provided: &Option<String>) -> bool {

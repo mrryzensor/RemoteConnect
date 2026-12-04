@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use remoteconnect_protocol::{
-    DisplayInfo, E2eSession, EphemeralKeyPair, MouseBtn, SessionMessage, SessionPermissions,
-    SignalMessage,
+    DisplayInfo, E2eSession, EphemeralKeyPair, IceServerConfig, MouseBtn, SessionMessage,
+    SessionPermissions, SignalMessage,
 };
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,6 +33,7 @@ use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
@@ -53,6 +54,10 @@ pub struct AgentConfig {
     pub custom_password_enabled: bool,
     pub default_permissions: SessionPermissions,
     pub auth_token: Option<String>,
+    pub custom_turn_urls: Option<String>,
+    pub custom_turn_username: Option<String>,
+    pub custom_turn_credential: Option<String>,
+    pub force_turn_relay: bool,
 }
 
 impl AgentConfig {
@@ -250,10 +255,106 @@ impl LocalAndroidBridge {
     }
 }
 
+#[derive(Clone, Default)]
+struct TurnOverrides {
+    custom_urls: Option<String>,
+    custom_username: Option<String>,
+    custom_credential: Option<String>,
+    force_relay: bool,
+}
+
+fn build_android_rtc_config(
+    server_ice: &[IceServerConfig],
+    overrides: &TurnOverrides,
+) -> RTCConfiguration {
+    let mut servers: Vec<RTCIceServer> = vec![RTCIceServer {
+        urls: vec![
+            "stun:stun.cloudflare.com:3478".to_string(),
+            "stun:stun.l.google.com:19302".to_string(),
+            "stun:stun1.l.google.com:19302".to_string(),
+            "stun:stun2.l.google.com:19302".to_string(),
+            "stun:stun3.l.google.com:19302".to_string(),
+        ],
+        ..Default::default()
+    }];
+
+    let mut has_turn_relay = false;
+    let mut push_entry = |urls: &[String], user: Option<&str>, cred: Option<&str>| {
+        let mut stun_urls = Vec::new();
+        let mut turn_udp_urls = Vec::new();
+        for raw in urls {
+            let u = raw.trim();
+            if u.is_empty() {
+                continue;
+            }
+            let lower = u.to_ascii_lowercase();
+            if lower.contains("//") {
+                continue;
+            }
+            if lower.starts_with("stun:") {
+                stun_urls.push(u.to_string());
+            } else if lower.starts_with("turn:") && !lower.contains("transport=tcp") {
+                turn_udp_urls.push(u.to_string());
+            }
+        }
+        if !stun_urls.is_empty() {
+            servers.push(RTCIceServer {
+                urls: stun_urls,
+                ..Default::default()
+            });
+        }
+        let u_trim = user.map(str::trim).unwrap_or("");
+        let c_trim = cred.map(str::trim).unwrap_or("");
+        if !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
+            has_turn_relay = true;
+            servers.push(RTCIceServer {
+                urls: turn_udp_urls,
+                username: u_trim.to_string(),
+                credential: c_trim.to_string(),
+            });
+        }
+    };
+
+    if let Some(raw_custom) = overrides.custom_urls.as_deref() {
+        let custom_list: Vec<String> = raw_custom
+            .split([',', ';', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !custom_list.is_empty() {
+            push_entry(
+                &custom_list,
+                overrides.custom_username.as_deref(),
+                overrides.custom_credential.as_deref(),
+            );
+        }
+    }
+
+    for entry in server_ice {
+        push_entry(
+            &entry.urls,
+            entry.username.as_deref(),
+            entry.credential.as_deref(),
+        );
+    }
+
+    RTCConfiguration {
+        ice_servers: servers,
+        ice_transport_policy: if overrides.force_relay && has_turn_relay {
+            RTCIceTransportPolicy::Relay
+        } else {
+            RTCIceTransportPolicy::All
+        },
+        ..Default::default()
+    }
+}
+
 struct AndroidP2p {
     session_id: String,
     e2e: Arc<E2eSession>,
     ws_out_tx: mpsc::UnboundedSender<WsMessage>,
+    ice_servers: Vec<IceServerConfig>,
+    turn_overrides: TurnOverrides,
     pc: Arc<Mutex<Option<Arc<RTCPeerConnection>>>>,
     pending_candidates: Arc<Mutex<Vec<RTCIceCandidateInit>>>,
     remote_desc_set: Arc<AtomicBool>,
@@ -264,10 +365,13 @@ struct AndroidP2p {
 }
 
 impl AndroidP2p {
+    #[allow(clippy::too_many_arguments)]
     fn spawn<F>(
         session_id: String,
         e2e: Arc<E2eSession>,
         ws_out_tx: mpsc::UnboundedSender<WsMessage>,
+        ice_servers: Vec<IceServerConfig>,
+        turn_overrides: TurnOverrides,
         bridge: Arc<LocalAndroidBridge>,
         on_control_msg: F,
     ) -> Arc<Self>
@@ -370,6 +474,8 @@ impl AndroidP2p {
             session_id,
             e2e,
             ws_out_tx,
+            ice_servers,
+            turn_overrides,
             pc: Arc::new(Mutex::new(None)),
             pending_candidates: Arc::new(Mutex::new(Vec::new())),
             remote_desc_set: Arc::new(AtomicBool::new(false)),
@@ -395,20 +501,18 @@ impl AndroidP2p {
         }
         self.media_ready.store(false, Ordering::Release);
         self.remote_desc_set.store(false, Ordering::Release);
+        self.pending_candidates.lock().await.clear();
 
         let mut se = SettingEngine::default();
-        se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryAndGather);
+        // QueryOnly resolves `.local` LAN mDNS candidates while keeping real LAN & VPN IPs unmasked.
+        se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
+        se.set_ice_timeouts(
+            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(2)),
+        );
         let api = APIBuilder::new().with_setting_engine(se).build();
-        let config = RTCConfiguration {
-            ice_servers: vec![RTCIceServer {
-                urls: vec![
-                    "stun:stun.cloudflare.com:3478".into(),
-                    "stun:stun.l.google.com:19302".into(),
-                ],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+        let config = build_android_rtc_config(&self.ice_servers, &self.turn_overrides);
         let pc = Arc::new(
             api.new_peer_connection(config)
                 .await
@@ -740,6 +844,13 @@ async fn handle_ws(
 
     let mut sessions: HashMap<String, RunningSession> = HashMap::new();
     let mut pending: HashMap<String, PendingApproval> = HashMap::new();
+    let mut server_ice_servers: Vec<IceServerConfig> = Vec::new();
+    let turn_overrides = TurnOverrides {
+        custom_urls: config.custom_turn_urls.clone(),
+        custom_username: config.custom_turn_username.clone(),
+        custom_credential: config.custom_turn_credential.clone(),
+        force_relay: config.force_turn_relay,
+    };
     let (p2p_in_tx, mut p2p_in_rx) = mpsc::unbounded_channel::<(String, SessionMessage)>();
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
@@ -819,6 +930,8 @@ async fn handle_ws(
                                     &p2p_in_tx,
                                     bridge,
                                     event_tx,
+                                    &server_ice_servers,
+                                    &turn_overrides,
                                     &mut sessions,
                                 );
                             } else {
@@ -850,7 +963,12 @@ async fn handle_ws(
                             continue;
                         };
                         match signal {
-                            SignalMessage::Registered { device_id, server_version } => {
+                            SignalMessage::Registered {
+                                device_id,
+                                server_version,
+                                ice_servers,
+                            } => {
+                                server_ice_servers = ice_servers;
                                 let _ = event_tx.send(AgentEvent::Registered { device_id, server_version });
                             }
                             SignalMessage::IncomingConnection {
@@ -864,6 +982,18 @@ async fn handle_ws(
                                     .map(|c| config.credential_matches(c))
                                     .unwrap_or(false);
                                 if cred_ok {
+                                    let stale_ids: Vec<String> = pending
+                                        .iter()
+                                        .filter(|(_, p)| p.viewer_name == viewer_name)
+                                        .map(|(k, _)| k.clone())
+                                        .collect();
+                                    for old_sid in stale_ids {
+                                        pending.remove(&old_sid);
+                                        let _ = event_tx.send(AgentEvent::SessionEnded {
+                                            session_id: old_sid,
+                                            reason: "Superseded by authenticated PIN/password session".into(),
+                                        });
+                                    }
                                     start_session(
                                         session_id,
                                         viewer_name,
@@ -873,6 +1003,8 @@ async fn handle_ws(
                                         &p2p_in_tx,
                                         bridge,
                                         event_tx,
+                                        &server_ice_servers,
+                                        &turn_overrides,
                                         &mut sessions,
                                     );
                                 } else if pin.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
@@ -953,6 +1085,8 @@ fn start_session(
     p2p_in_tx: &mpsc::UnboundedSender<(String, SessionMessage)>,
     bridge: &Arc<LocalAndroidBridge>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    server_ice_servers: &[IceServerConfig],
+    turn_overrides: &TurnOverrides,
     sessions: &mut HashMap<String, RunningSession>,
 ) {
     let keypair = EphemeralKeyPair::generate();
@@ -987,6 +1121,8 @@ fn start_session(
         session_id.clone(),
         e2e.clone(),
         out_tx.clone(),
+        server_ice_servers.to_vec(),
+        turn_overrides.clone(),
         bridge.clone(),
         move |smsg| {
             let _ = ctrl_tx.send((sid_ctrl.clone(), smsg));

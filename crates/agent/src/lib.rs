@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use remoteconnect_protocol::{
-    E2eSession, EphemeralKeyPair, MouseBtn, SessionMessage, SessionPermissions, SignalMessage,
+    E2eSession, EphemeralKeyPair, IceServerConfig, MouseBtn, SessionMessage, SessionPermissions,
+    SignalMessage,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -38,7 +39,7 @@ use crate::clipboard::{
 };
 use crate::files::{list_directory, prepare_file_download, UploadManager};
 use crate::input::InputController;
-use crate::p2p::P2pManager;
+use crate::p2p::{P2pManager, TurnOverrides};
 use crate::privacy::PrivacyScreenController;
 use crate::voice::{
     encode_voice_packet, spawn_mic_capture, OpusSystemAudioEncoder, OpusVoiceDecoder,
@@ -60,6 +61,14 @@ pub struct AgentConfig {
     pub default_permissions: SessionPermissions,
     pub auto_accept: bool,
     pub auth_token: Option<String>,
+    #[serde(default)]
+    pub custom_turn_urls: Option<String>,
+    #[serde(default)]
+    pub custom_turn_username: Option<String>,
+    #[serde(default)]
+    pub custom_turn_credential: Option<String>,
+    #[serde(default)]
+    pub force_turn_relay: bool,
 }
 
 impl AgentConfig {
@@ -508,6 +517,13 @@ async fn handle_connection(
 
     let mut sessions: HashMap<String, RunningSession> = HashMap::new();
     let mut pending: HashMap<String, PendingApproval> = HashMap::new();
+    let mut server_ice_servers: Vec<IceServerConfig> = Vec::new();
+    let turn_overrides = TurnOverrides {
+        custom_urls: config.custom_turn_urls.clone(),
+        custom_username: config.custom_turn_username.clone(),
+        custom_credential: config.custom_turn_credential.clone(),
+        force_relay: config.force_turn_relay,
+    };
     let input_tx = spawn_input_worker();
     let (p2p_in_tx, mut p2p_in_rx) = mpsc::unbounded_channel::<(String, SessionMessage)>();
 
@@ -675,6 +691,8 @@ async fn handle_connection(
                                     &p2p_in_tx,
                                     &input_tx,
                                     event_tx,
+                                    &server_ice_servers,
+                                    &turn_overrides,
                                     &mut sessions,
                                 );
                             } else {
@@ -719,7 +737,12 @@ async fn handle_connection(
                         };
 
                         match signal {
-                            SignalMessage::Registered { device_id, server_version } => {
+                            SignalMessage::Registered {
+                                device_id,
+                                server_version,
+                                ice_servers,
+                            } => {
+                                server_ice_servers = ice_servers;
                                 info!("Registered as {} on server v{}", device_id, server_version);
                                 let _ = event_tx.send(AgentEvent::Registered { device_id, server_version });
                             }
@@ -761,6 +784,8 @@ async fn handle_connection(
                                     &p2p_in_tx,
                                     &input_tx,
                                     event_tx,
+                                    &server_ice_servers,
+                                    &turn_overrides,
                                     &mut sessions,
                                 );
                             } else if pin.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
@@ -887,6 +912,8 @@ fn start_session(
     p2p_in_tx: &mpsc::UnboundedSender<(String, SessionMessage)>,
     input_tx: &std::sync::mpsc::Sender<InputAction>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    server_ice_servers: &[IceServerConfig],
+    turn_overrides: &TurnOverrides,
     sessions: &mut HashMap<String, RunningSession>,
 ) {
     let kp = EphemeralKeyPair::generate();
@@ -937,6 +964,8 @@ fn start_session(
             session_id.clone(),
             e2e.clone(),
             out_tx.clone(),
+            server_ice_servers.to_vec(),
+            turn_overrides.clone(),
             move |smsg| {
                 let _ = p2p_tx.send((sid_ctrl.clone(), smsg));
             },

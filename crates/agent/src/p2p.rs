@@ -8,9 +8,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU16, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use bytes::Bytes;
-use remoteconnect_protocol::{E2eSession, SessionMessage};
+use remoteconnect_protocol::{E2eSession, IceServerConfig, SessionMessage};
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{info, warn};
@@ -24,10 +25,126 @@ use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
 use crate::send_encrypted_session_msg;
+
+#[derive(Debug, Clone, Default)]
+pub struct TurnOverrides {
+    pub custom_urls: Option<String>,
+    pub custom_username: Option<String>,
+    pub custom_credential: Option<String>,
+    pub force_relay: bool,
+}
+
+pub fn build_vpn_setting_engine() -> SettingEngine {
+    let mut se = SettingEngine::default();
+    // QueryOnly resolves `.local` LAN mDNS candidates sent by Chrome/WebView2 while keeping real
+    // host & VPN interface IPs (Tailscale/WireGuard/OpenVPN) unmasked so VPN/Android P2P works!
+    se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
+    // Tolerate VPN RTT jitter without prematurely dropping live P2P tunnels
+    se.set_ice_timeouts(
+        Some(Duration::from_secs(10)),
+        Some(Duration::from_secs(30)),
+        Some(Duration::from_secs(2)),
+    );
+    se
+}
+
+/// Build an `RTCConfiguration` combining default multi-provider STUN servers,
+/// server-distributed ICE/TURN servers, and user-configured TURN overrides.
+/// Filters out TCP/TLS TURN schemes unsupported by `webrtc-rs 0.12` (UDP `turn:` + `stun:` are kept).
+pub fn build_rtc_config(
+    server_ice: &[IceServerConfig],
+    overrides: &TurnOverrides,
+) -> RTCConfiguration {
+    let mut servers: Vec<RTCIceServer> = vec![RTCIceServer {
+        urls: vec![
+            "stun:stun.cloudflare.com:3478".to_string(),
+            "stun:stun.l.google.com:19302".to_string(),
+            "stun:stun1.l.google.com:19302".to_string(),
+            "stun:stun2.l.google.com:19302".to_string(),
+            "stun:stun3.l.google.com:19302".to_string(),
+        ],
+        ..Default::default()
+    }];
+
+    let mut has_turn_relay = false;
+
+    let mut push_entry = |urls: &[String], user: Option<&str>, cred: Option<&str>| {
+        let mut stun_urls = Vec::new();
+        let mut turn_udp_urls = Vec::new();
+        for raw in urls {
+            let u = raw.trim();
+            if u.is_empty() {
+                continue;
+            }
+            let lower = u.to_ascii_lowercase();
+            if lower.contains("//") {
+                continue;
+            }
+            if lower.starts_with("stun:") {
+                stun_urls.push(u.to_string());
+            } else if lower.starts_with("turn:") {
+                // webrtc-ice 0.12 only handles UDP TURN (`turn:host:port` or `?transport=udp`), not `?transport=tcp`
+                if !lower.contains("transport=tcp") {
+                    turn_udp_urls.push(u.to_string());
+                }
+            }
+        }
+        if !stun_urls.is_empty() {
+            servers.push(RTCIceServer {
+                urls: stun_urls,
+                ..Default::default()
+            });
+        }
+        let u_trim = user.map(str::trim).unwrap_or("");
+        let c_trim = cred.map(str::trim).unwrap_or("");
+        if !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
+            has_turn_relay = true;
+            servers.push(RTCIceServer {
+                urls: turn_udp_urls,
+                username: u_trim.to_string(),
+                credential: c_trim.to_string(),
+            });
+        }
+    };
+
+    if let Some(raw_custom) = overrides.custom_urls.as_deref() {
+        let custom_list: Vec<String> = raw_custom
+            .split([',', ';', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !custom_list.is_empty() {
+            push_entry(
+                &custom_list,
+                overrides.custom_username.as_deref(),
+                overrides.custom_credential.as_deref(),
+            );
+        }
+    }
+
+    for entry in server_ice {
+        push_entry(
+            &entry.urls,
+            entry.username.as_deref(),
+            entry.credential.as_deref(),
+        );
+    }
+
+    RTCConfiguration {
+        ice_servers: servers,
+        ice_transport_policy: if overrides.force_relay && has_turn_relay {
+            RTCIceTransportPolicy::Relay
+        } else {
+            RTCIceTransportPolicy::All
+        },
+        ..Default::default()
+    }
+}
 
 /// Safe chunk payload size for SCTP DataChannels over Internet UDP (lowers retransmit stalls).
 const P2P_CHUNK_SIZE: usize = 16 * 1024;
@@ -43,6 +160,8 @@ pub struct P2pManager {
     session_id: String,
     e2e: Arc<E2eSession>,
     ws_out_tx: mpsc::UnboundedSender<WsMessage>,
+    ice_servers: Vec<IceServerConfig>,
+    turn_overrides: TurnOverrides,
     pc: Arc<Mutex<Option<Arc<RTCPeerConnection>>>>,
     pending_candidates: Arc<Mutex<Vec<RTCIceCandidateInit>>>,
     remote_desc_set: Arc<AtomicBool>,
@@ -60,10 +179,13 @@ pub struct P2pManager {
 
 impl P2pManager {
     /// Create a P2P manager for a host session.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn<F, G, H, M>(
         session_id: String,
         e2e: Arc<E2eSession>,
         ws_out_tx: mpsc::UnboundedSender<WsMessage>,
+        ice_servers: Vec<IceServerConfig>,
+        turn_overrides: TurnOverrides,
         on_control_msg: F,
         on_media_ready: G,
         on_media_msg: H,
@@ -177,6 +299,8 @@ impl P2pManager {
             session_id,
             e2e,
             ws_out_tx,
+            ice_servers,
+            turn_overrides,
             pc: pc_slot,
             pending_candidates,
             remote_desc_set,
@@ -286,22 +410,11 @@ impl P2pManager {
         self.media_ready.store(false, Ordering::Release);
         self.control_ready.store(false, Ordering::Release);
         self.remote_desc_set.store(false, Ordering::Release);
+        self.pending_candidates.lock().await.clear();
 
-        let mut se = SettingEngine::default();
-        // Enable mDNS resolution so Android/Chrome `.local` LAN host candidates connect over same Wi-Fi!
-        se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryAndGather);
+        let se = build_vpn_setting_engine();
         let api = APIBuilder::new().with_setting_engine(se).build();
-        let config = RTCConfiguration {
-            ice_servers: vec![RTCIceServer {
-                urls: vec![
-                    "stun:stun.cloudflare.com:3478".to_string(),
-                    "stun:stun.l.google.com:19302".to_string(),
-                    "stun:stun1.l.google.com:19302".to_string(),
-                ],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+        let config = build_rtc_config(&self.ice_servers, &self.turn_overrides);
 
         let pc = Arc::new(api.new_peer_connection(config).await?);
 
