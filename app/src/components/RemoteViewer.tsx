@@ -696,7 +696,10 @@ export function RemoteViewer({
     if (!cleanPin || cleanPin === activePinRef.current) return;
     activePinRef.current = cleanPin;
     setRetryPin(cleanPin);
-    if (statusRef.current !== "connected" && clientRef.current) {
+    if (
+      (statusRef.current === "waiting_approval" || statusRef.current === "disconnected") &&
+      clientRef.current
+    ) {
       clientRef.current.disconnect();
       setStatus("connecting");
       setStatusDetail("Verificando PIN/contraseña...");

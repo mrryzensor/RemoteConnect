@@ -71,12 +71,20 @@ impl AgentConfig {
         if p.is_empty() {
             return false;
         }
-        if self.pin_enabled && !self.pin.is_empty() && p == self.pin {
-            return true;
+        if self.pin_enabled && !self.pin.is_empty() {
+            if p == self.pin.trim() {
+                return true;
+            }
+            let p_digits: String = p.chars().filter(|c| c.is_ascii_digit()).collect();
+            let pin_digits: String = self.pin.chars().filter(|c| c.is_ascii_digit()).collect();
+            if !pin_digits.is_empty() && p_digits == pin_digits {
+                return true;
+            }
         }
         if self.custom_password_enabled {
             if let Some(ref pw) = self.custom_password {
-                if !pw.is_empty() && p == pw {
+                let pw_t = pw.trim();
+                if !pw_t.is_empty() && p == pw_t {
                     return true;
                 }
             }
@@ -520,6 +528,9 @@ impl AndroidP2p {
         pc.set_remote_description(offer)
             .await
             .map_err(|e| e.to_string())?;
+        // CRITICAL: store `pc` BEFORE flipping `remote_desc_set = true` so ICE candidates
+        // arriving during `create_answer`/`set_local_description` are NEVER dropped!
+        *self.pc.lock().await = Some(pc.clone());
         self.remote_desc_set.store(true, Ordering::Release);
 
         let queued: Vec<RTCIceCandidateInit> = {
@@ -535,7 +546,6 @@ impl AndroidP2p {
         pc.set_local_description(answer)
             .await
             .map_err(|e| e.to_string())?;
-        *self.pc.lock().await = Some(pc);
 
         send_encrypted_session_msg(
             &self.ws_out_tx,

@@ -548,6 +548,9 @@ impl P2pManager {
 
         let offer = RTCSessionDescription::offer(sdp)?;
         pc.set_remote_description(offer).await?;
+        // CRITICAL: store `pc` BEFORE flipping `remote_desc_set = true` so ICE candidates
+        // arriving during `create_answer`/`set_local_description` are NEVER dropped!
+        *self.pc.lock().await = Some(pc.clone());
         self.remote_desc_set.store(true, Ordering::Release);
 
         // Drain any ICE candidates that arrived before set_remote_description
@@ -562,8 +565,6 @@ impl P2pManager {
         let answer = pc.create_answer(None).await?;
         let answer_sdp = answer.sdp.clone();
         pc.set_local_description(answer).await?;
-
-        *self.pc.lock().await = Some(pc);
 
         send_encrypted_session_msg(
             &self.ws_out_tx,

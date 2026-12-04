@@ -89,6 +89,8 @@ export class RemoteViewerClient {
   private decodedFrameCount = 0;
   private p2pMediaOpenMs = 0;
   private firstFrameWatchdogTimer: number | null = null;
+  private p2pNegotiationTimer: number | null = null;
+  private p2pRetryCount = 0;
 
   // Ordered signaling queue for WebRTC handshake messages
   private sendQueue: Promise<void> = Promise.resolve();
@@ -393,6 +395,11 @@ export class RemoteViewerClient {
       window.clearInterval(this.firstFrameWatchdogTimer);
       this.firstFrameWatchdogTimer = null;
     }
+    if (this.p2pNegotiationTimer !== null) {
+      window.clearTimeout(this.p2pNegotiationTimer);
+      this.p2pNegotiationTimer = null;
+    }
+    this.p2pRetryCount = 0;
     this.lastH264InputMs = 0;
     this.lastDecodedOutputMs = 0;
     this.decodedFrameCount = 0;
@@ -541,6 +548,10 @@ export class RemoteViewerClient {
 
   private closeP2p() {
     this.closeOpusCodecs();
+    if (this.p2pNegotiationTimer !== null) {
+      window.clearTimeout(this.p2pNegotiationTimer);
+      this.p2pNegotiationTimer = null;
+    }
     const wasP2p = this.p2pMediaReady || this.p2pControlReady;
     this.p2pControlReady = false;
     this.p2pMediaReady = false;
@@ -620,7 +631,28 @@ export class RemoteViewerClient {
           pc.connectionState === "closed"
         ) {
           if (this.rtcPc === pc) {
+            const wasConnected = this.p2pMediaReady;
             this.closeP2p();
+            if (
+              !this.manualDisconnect &&
+              this.ws?.readyState === WebSocket.OPEN &&
+              this.sessionId &&
+              this.e2e
+            ) {
+              if (!wasConnected && this.p2pRetryCount < 3) {
+                this.p2pRetryCount++;
+                this.cb.onStatus(
+                  "connecting",
+                  `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
+                );
+                void this.startP2pNegotiation();
+              } else if (!wasConnected) {
+                this.cb.onStatus(
+                  "disconnected",
+                  "No se pudo establecer el túnel P2P directo. Verifica la red e intenta reconectar."
+                );
+              }
+            }
           }
         }
       };
@@ -669,6 +701,11 @@ export class RemoteViewerClient {
       mediaDc.onopen = () => {
         if (this.rtcMediaDc !== mediaDc) return;
         this.p2pMediaReady = true;
+        this.p2pRetryCount = 0;
+        if (this.p2pNegotiationTimer !== null) {
+          window.clearTimeout(this.p2pNegotiationTimer);
+          this.p2pNegotiationTimer = null;
+        }
         this.p2pMediaOpenMs = performance.now();
         this.cb.onTransportChange?.("p2p", false);
         this.cb.onStatus("connected", "P2P Directo (DTLS/UDP) activo");
@@ -746,6 +783,36 @@ export class RemoteViewerClient {
       if (offer.sdp) {
         await this.sendEncryptedViaWs({ kind: "rtc_offer", sdp: offer.sdp });
       }
+      // Guard against stalled ICE/DTLS handshake (never hang infinitely on "Estableciendo túnel P2P")
+      if (this.p2pNegotiationTimer !== null) {
+        window.clearTimeout(this.p2pNegotiationTimer);
+      }
+      this.p2pNegotiationTimer = window.setTimeout(() => {
+        this.p2pNegotiationTimer = null;
+        if (
+          this.rtcPc === pc &&
+          !this.p2pMediaReady &&
+          !this.manualDisconnect &&
+          this.ws?.readyState === WebSocket.OPEN &&
+          this.sessionId &&
+          this.e2e
+        ) {
+          if (this.p2pRetryCount < 3) {
+            this.p2pRetryCount++;
+            this.cb.onStatus(
+              "connecting",
+              `Reintentando túnel P2P directo (${this.p2pRetryCount}/3)...`
+            );
+            void this.startP2pNegotiation();
+          } else {
+            this.closeP2p();
+            this.cb.onStatus(
+              "disconnected",
+              "Tiempo de espera agotado al establecer túnel P2P. Pulsa Reintentar."
+            );
+          }
+        }
+      }, 5500);
     } catch (err) {
       console.warn("WebRTC P2P negotiation failed:", err);
       this.closeP2p();
