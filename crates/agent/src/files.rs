@@ -11,9 +11,41 @@ use uuid::Uuid;
 
 pub const CHUNK_SIZE: usize = 32 * 1024; // 32 KB raw (~43 KB Base64, safe for WebRTC SCTP DataChannels)
 
+fn is_system_profile_path(p: &Path) -> bool {
+    let lower = p.to_string_lossy().to_lowercase();
+    lower.contains("systemprofile") || lower.contains("\\windows\\system32")
+}
+
+fn public_downloads_fallback() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(pub_dir) = std::env::var("PUBLIC") {
+            let trimmed = pub_dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("Downloads");
+            }
+        }
+        PathBuf::from(r"C:\Users\Public\Downloads")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::temp_dir()
+    }
+}
+
 pub fn default_browse_dir() -> PathBuf {
     if let Some(user_dirs) = UserDirs::new() {
-        return user_dirs.home_dir().to_path_buf();
+        let home = user_dirs.home_dir().to_path_buf();
+        if !is_system_profile_path(&home) {
+            return home;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let users_dir = PathBuf::from(r"C:\Users");
+        if users_dir.exists() {
+            return users_dir;
+        }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -21,11 +53,16 @@ pub fn default_browse_dir() -> PathBuf {
 pub fn default_download_dir() -> PathBuf {
     if let Some(user_dirs) = UserDirs::new() {
         if let Some(dl) = user_dirs.download_dir() {
-            return dl.to_path_buf();
+            if !is_system_profile_path(dl) {
+                return dl.to_path_buf();
+            }
         }
-        return user_dirs.home_dir().to_path_buf();
+        let home = user_dirs.home_dir();
+        if !is_system_profile_path(home) {
+            return home.to_path_buf();
+        }
     }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    public_downloads_fallback()
 }
 
 pub fn clipboard_staging_dir() -> PathBuf {

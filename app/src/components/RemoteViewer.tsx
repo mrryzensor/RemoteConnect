@@ -43,6 +43,7 @@ import {
   isTauriEnv,
   onViewerMicPcm,
   onViewerSystemKey,
+  readLocalClipboardText,
   saveClipboardFileToLocal,
   saveRecordingFile,
   setPhoneWindowMode,
@@ -650,12 +651,12 @@ export function RemoteViewer({
           prev.map((entry) =>
             entry.id === res.request_id
               ? {
-                  ...entry,
-                  stdout: res.stdout,
-                  stderr: res.stderr,
-                  exitCode: res.exit_code,
-                  running: false,
-                }
+                ...entry,
+                stdout: res.stdout,
+                stderr: res.stderr,
+                exitCode: res.exit_code,
+                running: false,
+              }
               : entry
           )
         );
@@ -1015,17 +1016,17 @@ export function RemoteViewer({
       const hasAudio = audioTracks.length > 0;
       const candidates = hasAudio
         ? [
-            "video/webm;codecs=vp8,opus",
-            "video/webm;codecs=vp9,opus",
-            "video/webm",
-            "video/mp4",
-          ]
+          "video/webm;codecs=vp8,opus",
+          "video/webm;codecs=vp9,opus",
+          "video/webm",
+          "video/mp4",
+        ]
         : [
-            "video/webm;codecs=vp8",
-            "video/webm;codecs=vp9",
-            "video/mp4",
-            "video/webm",
-          ];
+          "video/webm;codecs=vp8",
+          "video/webm;codecs=vp9",
+          "video/mp4",
+          "video/webm",
+        ];
       const chosenMime =
         typeof MediaRecorder !== "undefined"
           ? candidates.find((m) => MediaRecorder.isTypeSupported(m)) || ""
@@ -1070,7 +1071,7 @@ export function RemoteViewer({
               const bytes = new Uint8Array(await chunkBlob.arrayBuffer());
               androidRec.appendChunk(recId, bytesToBase64(bytes));
             })
-            .catch(() => {});
+            .catch(() => { });
         } else {
           recordedChunksRef.current.push(ev.data);
         }
@@ -1746,7 +1747,7 @@ export function RemoteViewer({
     ).keyboard;
     if (!kbd) return;
     if (isFullscreen) {
-      kbd.lock?.(["MetaLeft", "MetaRight", "AltLeft", "AltRight", "Tab"]).catch(() => {});
+      kbd.lock?.(["MetaLeft", "MetaRight", "AltLeft", "AltRight", "Tab"]).catch(() => { });
     } else {
       kbd.unlock?.();
     }
@@ -1760,39 +1761,55 @@ export function RemoteViewer({
     clientRef.current?.resumeAudio();
 
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
-      if (isTauriEnv() && permissions.allow_file_transfer && permissions.allow_clipboard) {
-        const triggerTs = performance.now();
-        window.setTimeout(() => {
-          if (pasteHandledAtRef.current >= triggerTs) return;
-          void getLocalClipboardPaths().then(async (localPaths) => {
+      // On Tauri desktop, intercept Ctrl+V BEFORE WebView2 opens the Windows clipboard,
+      // preventing OpenClipboard lock collisions and fake 0-byte folder stubs from Chromium!
+      if (isTauriEnv() && !isTouchDevice && permissions.allow_clipboard) {
+        e.preventDefault();
+        pasteHandledAtRef.current = performance.now();
+        void (async () => {
+          if (permissionsRef.current.allow_file_transfer) {
+            const localPaths = await getLocalClipboardPaths();
             if (localPaths.length > 0) {
               try {
                 flashToast("Preparando archivos/carpetas para pegar...");
                 const batch = await expandLocalPaths(localPaths);
                 if (batch.entries.length > 0) {
                   const label =
-                    batch.roots.length === 1 ? batch.roots[0] : `${batch.roots.length} elementos`;
+                    batch.roots.length === 1
+                      ? batch.roots[0]
+                      : `${batch.roots.length} elementos`;
                   flashToast(`Enviando ${label} (${formatBytes(batch.total_bytes)})...`);
                   await clientRef.current?.streamLocalEntriesToHost({
                     entries: batch.entries,
                     totalBytes: batch.total_bytes,
                     mode: "clipboard_paste",
                     clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+                    clipboardRoots: batch.roots,
                     pasteAfterReceive: true,
                     label,
                   });
+                  return;
                 }
               } catch (err) {
                 flashToast(`Error leyendo carpeta/archivo local: ${String(err)}`);
+                return;
               }
-            } else if (permissionsRef.current.allow_input) {
-              clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
-              clientRef.current?.sendKeyEvent("KeyV", "v", true);
-              clientRef.current?.sendKeyEvent("KeyV", "v", false);
-              clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
             }
-          });
-        }, 120);
+          }
+
+          // No files/folders on local clipboard -> sync text if present, then forward Ctrl+V
+          const clipText = await readLocalClipboardText();
+          if (clipText) {
+            clientRef.current?.sendClipboard(clipText);
+          }
+          if (permissionsRef.current.allow_input) {
+            clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
+            clientRef.current?.sendKeyEvent("KeyV", "v", true);
+            clientRef.current?.sendKeyEvent("KeyV", "v", false);
+            clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+          }
+        })();
+        return;
       }
       return;
     }
@@ -1955,7 +1972,7 @@ export function RemoteViewer({
           flashToast("Pegando imagen en la PC remota...");
           await clientRef.current?.pasteFileToHost(file, true);
         })
-        .catch(() => {});
+        .catch(() => { });
       return;
     }
 
@@ -2067,8 +2084,8 @@ export function RemoteViewer({
           rawFile.name && rawFile.name.includes(".")
             ? rawFile
             : new File([rawFile], `clipboard-image-${Date.now()}.${ext}`, {
-                type: rawFile.type || "image/png",
-              });
+              type: rawFile.type || "image/png",
+            });
         flashToast(`Pegando imagen en la PC remota (${file.name})...`);
         await clientRef.current?.pasteFileToHost(file, true);
       }
@@ -2129,6 +2146,7 @@ export function RemoteViewer({
               totalBytes: batch.total_bytes,
               mode: "clipboard_paste",
               clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+              clipboardRoots: batch.roots,
               pasteAfterReceive: false,
               label,
             });
@@ -2142,7 +2160,7 @@ export function RemoteViewer({
         if (cancelled) fn();
         else unlisten = fn;
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       cancelled = true;
       unlisten?.();
@@ -2175,6 +2193,7 @@ export function RemoteViewer({
               totalBytes: batch.total_bytes,
               mode: "clipboard_paste",
               clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+              clipboardRoots: batch.roots,
               pasteAfterReceive: true,
               label,
             });
@@ -2347,9 +2366,8 @@ export function RemoteViewer({
 
   return (
     <div
-      className={`viewer-shell ${isImmersive ? "fullscreen" : ""} ${
-        isImmersive && toolbarRevealed ? "toolbar-revealed" : ""
-      } ${!isImmersive && androidMenuMinimized ? "toolbar-minimized" : ""}`}
+      className={`viewer-shell ${isImmersive ? "fullscreen" : ""} ${isImmersive && toolbarRevealed ? "toolbar-revealed" : ""
+        } ${!isImmersive && androidMenuMinimized ? "toolbar-minimized" : ""}`}
     >
       {isImmersive && !toolbarRevealed && !isTouchDevice && (
         <div
@@ -2562,9 +2580,8 @@ export function RemoteViewer({
 
           <button
             type="button"
-            className={`android-fab-trigger ${fabOpen ? "open" : ""} ${
-              voiceCallActive || isRecording ? "live" : ""
-            }`}
+            className={`android-fab-trigger ${fabOpen ? "open" : ""} ${voiceCallActive || isRecording ? "live" : ""
+              }`}
             onClick={(e) => {
               e.stopPropagation();
               setFabOpen((v) => !v);
@@ -3140,11 +3157,10 @@ export function RemoteViewer({
               Copiado en el equipo remoto:{" "}
               <strong>
                 {remoteCopiedFiles.length === 1
-                  ? `${remoteCopiedFiles[0].name} (${
-                      remoteCopiedFiles[0].is_dir
-                        ? "Carpeta"
-                        : formatBytes(remoteCopiedFiles[0].size)
-                    })`
+                  ? `${remoteCopiedFiles[0].name} (${remoteCopiedFiles[0].is_dir
+                    ? "Carpeta"
+                    : formatBytes(remoteCopiedFiles[0].size)
+                  })`
                   : `${remoteCopiedFiles.length} elementos`}
               </strong>
             </span>
@@ -3196,11 +3212,10 @@ export function RemoteViewer({
             <div style={{ height: 6, borderRadius: 999, background: "rgba(255,255,255,0.16)", overflow: "hidden" }}>
               <div
                 style={{
-                  width: `${
-                    transferProgress.totalBytes > 0
+                  width: `${transferProgress.totalBytes > 0
                       ? Math.min(100, Math.round((transferProgress.transferredBytes / transferProgress.totalBytes) * 100))
                       : 0
-                  }%`,
+                    }%`,
                   height: "100%",
                   background: "var(--accent)",
                   transition: "width 120ms linear",

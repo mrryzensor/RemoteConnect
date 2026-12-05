@@ -221,6 +221,8 @@ pub enum SessionMessage {
         is_dir: bool,
         #[serde(default)]
         clipboard_root: Option<String>,
+        #[serde(default)]
+        clipboard_roots: Vec<String>,
     },
 
     /// Request directory listing from Host.

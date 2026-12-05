@@ -35,12 +35,43 @@ pub fn set_clipboard_text(text: &str) -> bool {
 }
 
 /// Read raw file/folder paths currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
+/// Uses `Clipboard::new_attempts(25)` so transient clipboard locks (e.g. from Explorer or WebView2)
+/// never cause a false-empty read.
 #[cfg(target_os = "windows")]
 pub fn get_clipboard_file_paths() -> Vec<String> {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
-    use clipboard_win::{formats, get_clipboard};
+    use clipboard_win::{raw, Clipboard};
 
-    get_clipboard(formats::FileList).unwrap_or_default()
+    let Ok(_clip) = Clipboard::new_attempts(25) else {
+        return vec![];
+    };
+    let mut paths = Vec::new();
+    if raw::get_file_list(&mut paths).is_ok() {
+        paths
+    } else {
+        vec![]
+    }
+}
+
+/// Same as `get_clipboard_file_paths` but for normal desktop GUI threads (skips `SetThreadDesktop`).
+#[cfg(target_os = "windows")]
+pub fn get_local_desktop_clipboard_paths() -> Vec<String> {
+    use clipboard_win::{raw, Clipboard};
+
+    let Ok(_clip) = Clipboard::new_attempts(25) else {
+        return vec![];
+    };
+    let mut paths = Vec::new();
+    if raw::get_file_list(&mut paths).is_ok() {
+        paths
+    } else {
+        vec![]
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_local_desktop_clipboard_paths() -> Vec<String> {
+    vec![]
 }
 
 #[cfg(not(target_os = "windows"))]

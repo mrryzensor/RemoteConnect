@@ -2380,11 +2380,23 @@ fn write_download_chunk(
 fn get_local_clipboard_paths() -> Vec<String> {
     #[cfg(not(target_os = "android"))]
     {
-        remoteconnect_agent::clipboard::get_clipboard_file_paths()
+        remoteconnect_agent::clipboard::get_local_desktop_clipboard_paths()
     }
     #[cfg(target_os = "android")]
     {
         vec![]
+    }
+}
+
+#[tauri::command]
+fn read_local_clipboard_text() -> Option<String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        remoteconnect_agent::clipboard::get_clipboard_text()
+    }
+    #[cfg(target_os = "android")]
+    {
+        None
     }
 }
 
@@ -3231,6 +3243,7 @@ pub fn run() {
             regenerate_pin,
             set_viewer_keyboard_grab,
             write_local_clipboard_text,
+            read_local_clipboard_text,
             save_clipboard_file_to_local,
             write_download_chunk,
             get_local_clipboard_paths,

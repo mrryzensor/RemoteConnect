@@ -2143,10 +2143,20 @@ export class RemoteViewerClient {
     mode: "clipboard_paste" | "upload_dir";
     targetDir?: string | null;
     clipboardRoot?: string | null;
+    clipboardRoots?: string[];
     pasteAfterReceive?: boolean;
     label?: string;
   }) {
-    const { entries, totalBytes, mode, targetDir, clipboardRoot, pasteAfterReceive, label } = params;
+    const {
+      entries,
+      totalBytes,
+      mode,
+      targetDir,
+      clipboardRoot,
+      clipboardRoots,
+      pasteAfterReceive,
+      label,
+    } = params;
     if (entries.length === 0) return;
     this.transferCancelled = false;
     const chunkSize = 32 * 1024;
@@ -2176,6 +2186,7 @@ export class RemoteViewerClient {
               paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
               is_dir: entry.is_dir,
               clipboard_root: clipboardRoot ?? null,
+              clipboard_roots: clipboardRoots ?? [],
             });
           } else {
             await this.sendEncrypted({
@@ -2217,6 +2228,7 @@ export class RemoteViewerClient {
                   paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
                   is_dir: false,
                   clipboard_root: clipboardRoot ?? null,
+                  clipboard_roots: clipboardRoots ?? [],
                 });
               } else {
                 await this.sendEncrypted({
@@ -2246,6 +2258,7 @@ export class RemoteViewerClient {
                 paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
                 is_dir: false,
                 clipboard_root: clipboardRoot ?? null,
+                clipboard_roots: clipboardRoots ?? [],
               });
             } else {
               await this.sendEncrypted({

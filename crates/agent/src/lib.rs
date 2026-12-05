@@ -1532,6 +1532,7 @@ fn handle_session_message(
             paste_after_receive,
             is_dir,
             clipboard_root,
+            clipboard_roots,
             ..
         } => {
             if !sess.permissions.allow_file_transfer || !sess.permissions.allow_clipboard {
@@ -1553,26 +1554,36 @@ fn handle_session_message(
             };
 
             if let Some(path) = completed_path {
-                // For multi-file folder pastes, only put the root folder onto CF_HDROP
-                // and trigger Ctrl+V once the final entry of the batch completes.
-                let is_folder_batch = clipboard_root
-                    .as_deref()
-                    .map(|r| !r.trim().is_empty())
-                    .unwrap_or(false);
-                if paste_after_receive || !is_folder_batch {
-                    let clip_path = if let Some(root) = clipboard_root
+                // Collect root folder/file names if this is part of a folder or multi-item batch.
+                let mut roots: Vec<String> = clipboard_roots
+                    .into_iter()
+                    .map(|r| r.trim().to_string())
+                    .filter(|r| !r.is_empty())
+                    .collect();
+                if roots.is_empty() {
+                    if let Some(r) = clipboard_root
                         .as_deref()
-                        .filter(|r| !r.trim().is_empty())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
                     {
-                        clipboard_staging_dir().join(sanitize_relative_path(root))
-                    } else {
-                        path
-                    };
-                    let path_str = clip_path.to_string_lossy().to_string();
-                    if let Ok(mut guard) = sess.last_clipboard_files.lock() {
-                        *guard = vec![path_str.clone()];
+                        roots.push(r.to_string());
                     }
-                    let placed = set_clipboard_files(&[path_str]);
+                }
+                let is_folder_batch = !roots.is_empty();
+                if paste_after_receive || !is_folder_batch {
+                    let clip_paths: Vec<String> = if !roots.is_empty() {
+                        let base = clipboard_staging_dir();
+                        roots
+                            .into_iter()
+                            .map(|r| base.join(sanitize_relative_path(&r)).to_string_lossy().to_string())
+                            .collect()
+                    } else {
+                        vec![path.to_string_lossy().to_string()]
+                    };
+                    if let Ok(mut guard) = sess.last_clipboard_files.lock() {
+                        *guard = clip_paths.clone();
+                    }
+                    let placed = set_clipboard_files(&clip_paths);
                     if placed && paste_after_receive && sess.permissions.allow_input {
                         let _ = input_tx.send(InputAction::TriggerPaste);
                     }

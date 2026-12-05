@@ -446,6 +446,15 @@ export async function writeLocalClipboardText(text: string): Promise<boolean> {
   }
 }
 
+export async function readLocalClipboardText(): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    return await invoke<string | null>("read_local_clipboard_text");
+  } catch {
+    return null;
+  }
+}
+
 export async function saveClipboardFileToLocal(
   fileName: string,
   dataB64: string,
