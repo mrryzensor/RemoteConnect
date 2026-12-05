@@ -921,6 +921,10 @@ input::placeholder {
   opacity: 1;
 }
 
+.viewer-shell.toolbar-minimized .viewer-toolbar {
+  display: none;
+}
+
 .viewer-settings-bar {
   flex-basis: 100%;
   width: 100%;
@@ -2241,6 +2245,11 @@ body.widget-transparent #root {
   gap: 5px;
   flex-shrink: 0;
   position: relative;
+  z-index: 85;
+}
+
+html.is-android .viewer-shell.fullscreen .special-keys-dock {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 18px);
 }
 
 .mobile-kbd-input {

@@ -754,8 +754,9 @@ async fn run_viewer_session(
                                                             }
                                                         }
                                                         SessionMessage::ClipboardFilesAvailable { files } => {
+                                                            let has_dir = files.iter().any(|f| f.is_dir);
                                                             let total_bytes: u64 = files.iter().map(|f| f.size).sum();
-                                                            if !files.is_empty() && total_bytes <= 25 * 1024 * 1024 {
+                                                            if !files.is_empty() && !has_dir && total_bytes <= 25 * 1024 * 1024 {
                                                                 let dc_req = ctrl_dc_for_dl.clone();
                                                                 tokio::spawn(async move {
                                                                     for f in files {

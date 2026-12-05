@@ -37,7 +37,10 @@ use crate::capture::{
 use crate::clipboard::{
     get_clipboard_files, get_clipboard_text, set_clipboard_files, set_clipboard_text,
 };
-use crate::files::{list_directory, prepare_file_download, UploadManager};
+use crate::files::{
+    clipboard_staging_dir, list_directory, sanitize_relative_path, stream_download_path_blocking,
+    UploadManager,
+};
 use crate::input::InputController;
 use crate::p2p::{P2pManager, TurnOverrides};
 use crate::privacy::PrivacyScreenController;
@@ -1465,26 +1468,26 @@ fn handle_session_message(
             let out_tx = out_tx.clone();
             let p2p = sess.p2p.clone();
             tokio::spawn(async move {
-                let res = tokio::task::spawn_blocking(move || prepare_file_download(&path)).await;
-                match res {
-                    Ok(Ok(chunks)) => {
-                        for chunk in chunks {
-                            if !p2p.send_control_ordered(&chunk).await {
-                                send_encrypted_session_msg(&out_tx, &sid, &e2e, &chunk);
-                            }
-                        }
+                let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<SessionMessage>(24);
+                let reader_handle = tokio::task::spawn_blocking(move || {
+                    stream_download_path_blocking(&path, chunk_tx)
+                });
+
+                while let Some(chunk) = chunk_rx.recv().await {
+                    if !p2p.send_control_ordered(&chunk).await {
+                        send_encrypted_session_msg(&out_tx, &sid, &e2e, &chunk);
                     }
-                    Ok(Err(err_msg)) => {
-                        let status = SessionMessage::FileTransferStatus {
-                            transfer_id: uuid::Uuid::new_v4().to_string(),
-                            ok: false,
-                            message: err_msg,
-                        };
-                        if !p2p.send_control_ordered(&status).await {
-                            send_encrypted_session_msg(&out_tx, &sid, &e2e, &status);
-                        }
+                }
+
+                if let Ok(Err(err_msg)) = reader_handle.await {
+                    let status = SessionMessage::FileTransferStatus {
+                        transfer_id: uuid::Uuid::new_v4().to_string(),
+                        ok: false,
+                        message: err_msg,
+                    };
+                    if !p2p.send_control_ordered(&status).await {
+                        send_encrypted_session_msg(&out_tx, &sid, &e2e, &status);
                     }
-                    Err(_) => {}
                 }
             });
         }
@@ -1496,14 +1499,22 @@ fn handle_session_message(
             offset,
             data,
             is_last,
+            is_dir,
             ..
         } => {
             if !sess.permissions.allow_file_transfer {
                 return;
             }
             if let Ok(mut mgr) = sess.upload_mgr.lock() {
-                let (status, _) =
-                    mgr.handle_chunk(transfer_id, file_name, target_dir, offset, data, is_last);
+                let (status, _) = mgr.handle_chunk(
+                    transfer_id,
+                    file_name,
+                    target_dir,
+                    offset,
+                    data,
+                    is_last,
+                    is_dir,
+                );
                 if let Some(status) = status {
                     if !sess.p2p.send_control_if_ready(&status) {
                         send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
@@ -1519,6 +1530,8 @@ fn handle_session_message(
             data,
             is_last,
             paste_after_receive,
+            is_dir,
+            clipboard_root,
             ..
         } => {
             if !sess.permissions.allow_file_transfer || !sess.permissions.allow_clipboard {
@@ -1528,22 +1541,48 @@ fn handle_session_message(
                 let Ok(mut mgr) = sess.upload_mgr.lock() else {
                     return;
                 };
-                mgr.handle_chunk(transfer_id, file_name, None, offset, data, is_last)
+                mgr.handle_chunk(
+                    transfer_id,
+                    file_name,
+                    None,
+                    offset,
+                    data,
+                    is_last,
+                    is_dir,
+                )
             };
 
             if let Some(path) = completed_path {
-                let path_str = path.to_string_lossy().to_string();
-                if let Ok(mut guard) = sess.last_clipboard_files.lock() {
-                    *guard = vec![path_str.clone()];
-                }
-                let placed = set_clipboard_files(&[path_str]);
-                if placed && paste_after_receive && sess.permissions.allow_input {
-                    let _ = input_tx.send(InputAction::TriggerPaste);
+                // For multi-file folder pastes, only put the root folder onto CF_HDROP
+                // and trigger Ctrl+V once the final entry of the batch completes.
+                let is_folder_batch = clipboard_root
+                    .as_deref()
+                    .map(|r| !r.trim().is_empty())
+                    .unwrap_or(false);
+                if paste_after_receive || !is_folder_batch {
+                    let clip_path = if let Some(root) = clipboard_root
+                        .as_deref()
+                        .filter(|r| !r.trim().is_empty())
+                    {
+                        clipboard_staging_dir().join(sanitize_relative_path(root))
+                    } else {
+                        path
+                    };
+                    let path_str = clip_path.to_string_lossy().to_string();
+                    if let Ok(mut guard) = sess.last_clipboard_files.lock() {
+                        *guard = vec![path_str.clone()];
+                    }
+                    let placed = set_clipboard_files(&[path_str]);
+                    if placed && paste_after_receive && sess.permissions.allow_input {
+                        let _ = input_tx.send(InputAction::TriggerPaste);
+                    }
                 }
             }
 
             if let Some(status) = status {
-                send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
+                if !sess.p2p.send_control_if_ready(&status) {
+                    send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &status);
+                }
             }
         }
 

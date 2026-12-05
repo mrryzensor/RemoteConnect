@@ -6,9 +6,17 @@ import {
   type DisplayInfo,
   type FileEntry,
   type IceServerConfig,
+  type LocalTransferEntry,
   type SessionPermissions,
+  type TransferProgress,
 } from "../types";
 import { base64ToBytes, bytesToBase64, E2eKeyPair, E2eSession } from "./crypto";
+import {
+  closeLocalFileReader,
+  isTauriEnv,
+  readLocalFileChunk,
+  writeDownloadChunk,
+} from "./tauriBridge";
 
 const PACKET_VIDEO_JPEG = 0x01;
 const PACKET_AUDIO_PCM16 = 0x02;
@@ -44,7 +52,9 @@ export interface ViewerCallbacks {
     error: string | null;
   }) => void;
   onFileDownloadComplete: (fileName: string, blob: Blob) => void;
+  onFileSavedToLocal?: (savedPath: string, label: string) => void;
   onFileStatus: (ok: boolean, message: string) => void;
+  onTransferProgress?: (progress: TransferProgress | null) => void;
   onVoiceCallControl?: (action: string) => void;
   onChatMessage?: (msg: { sender: string; text: string; timestamp: number }) => void;
   onPrivacyScreenState?: (enabled: boolean) => void;
@@ -66,6 +76,20 @@ export class RemoteViewerClient {
   private sessionId: string | null = null;
   private keyPair: E2eKeyPair | null = null;
   private downloads = new Map<string, PendingDownload>();
+  private downloadWriteQueue: Promise<void> = Promise.resolve();
+  private downloadProgress = new Map<
+    string,
+    {
+      label: string;
+      startedAt: number;
+      transferredBytes: number;
+      totalBytes: number;
+      totalFiles: number;
+      fileIndex: number;
+      lastReportMs: number;
+    }
+  >();
+  private transferCancelled = false;
   private pingTimer: number | null = null;
   private wsKeepaliveTimer: number | null = null;
   private reconnectTimer: number | null = null;
@@ -1465,12 +1489,96 @@ export class RemoteViewerClient {
 
       case "file_chunk": {
         const tid = msg.transfer_id as string;
-        const fileName = msg.file_name as string;
+        const fileName = String(msg.file_name || "remote-file");
+        const offset = Number(msg.offset || 0);
         const totalSize = Number(msg.total_size || 0);
         const isLast = Boolean(msg.is_last);
+        const isDir = Boolean(msg.is_dir);
+        const batchId = (msg.batch_id as string | null) ?? null;
+        const batchRoot = (msg.batch_root as string | null) ?? null;
+        const batchTotalFiles = Number(msg.batch_total_files || 1);
+        const batchFileIndex = Number(msg.batch_file_index || 0);
+        const batchTotalBytes = Number(msg.batch_total_bytes ?? totalSize);
+        const batchIsLast = batchId ? Boolean(msg.batch_is_last) : isLast;
         const dataB64 = (msg.data as string) || "";
-        const chunkBytes = dataB64 ? base64ToBytes(dataB64) : new Uint8Array(0);
+        const estBytes = dataB64
+          ? Math.floor((dataB64.length * 3) / 4) -
+            (dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0)
+          : 0;
 
+        const progressKey = batchId || tid;
+        let prog = this.downloadProgress.get(progressKey);
+        if (!prog) {
+          prog = {
+            label: batchRoot || fileName,
+            startedAt: performance.now(),
+            transferredBytes: 0,
+            totalBytes: Math.max(batchTotalBytes, totalSize),
+            totalFiles: Math.max(1, batchTotalFiles),
+            fileIndex: batchFileIndex,
+            lastReportMs: 0,
+          };
+          this.downloadProgress.set(progressKey, prog);
+        }
+        prog.transferredBytes += Math.max(0, estBytes);
+        prog.fileIndex = batchFileIndex;
+        const now = performance.now();
+        if (now - prog.lastReportMs >= 150 || batchIsLast) {
+          prog.lastReportMs = now;
+          const elapsedSec = Math.max(0.05, (now - prog.startedAt) / 1000);
+          this.cb.onTransferProgress?.({
+            direction: "download",
+            label: prog.label,
+            currentFile: fileName,
+            fileIndex: prog.fileIndex + 1,
+            totalFiles: prog.totalFiles,
+            transferredBytes: prog.transferredBytes,
+            totalBytes: Math.max(prog.totalBytes, prog.transferredBytes),
+            speedBps: prog.transferredBytes / elapsedSec,
+          });
+        }
+
+        if (isTauriEnv()) {
+          const copyOnFinish = batchIsLast;
+          const label = prog.label;
+          this.downloadWriteQueue = this.downloadWriteQueue
+            .then(async () => {
+              const savedPath = await writeDownloadChunk({
+                transferId: tid,
+                relPath: fileName,
+                offset,
+                dataB64,
+                isLast,
+                isDir,
+                copyToClipboard: copyOnFinish,
+                clipboardRoot: batchRoot,
+              });
+              if (batchIsLast) {
+                this.downloadProgress.delete(progressKey);
+                this.cb.onTransferProgress?.(null);
+                if (savedPath) {
+                  this.cb.onFileSavedToLocal?.(savedPath, label);
+                }
+                this.cb.onFileStatus(true, `Descargado: ${label}`);
+              }
+            })
+            .catch((err) => {
+              this.downloadProgress.delete(progressKey);
+              this.cb.onTransferProgress?.(null);
+              this.cb.onFileStatus(false, `Error guardando ${label}: ${String(err)}`);
+            });
+          break;
+        }
+
+        // Non-Tauri web browser fallback (in-memory Blob)
+        if (isDir) {
+          if (batchIsLast) {
+            this.downloadProgress.delete(progressKey);
+            this.cb.onTransferProgress?.(null);
+          }
+          break;
+        }
+        const chunkBytes = dataB64 ? base64ToBytes(dataB64) : new Uint8Array(0);
         let dl = this.downloads.get(tid);
         if (!dl) {
           dl = { fileName, totalSize, chunks: [], received: 0 };
@@ -1483,7 +1591,11 @@ export class RemoteViewerClient {
           this.downloads.delete(tid);
           const blob = new Blob(dl.chunks as BlobPart[]);
           this.cb.onFileDownloadComplete(dl.fileName, blob);
-          this.cb.onFileStatus(true, `Descargado: ${dl.fileName}`);
+          if (batchIsLast) {
+            this.downloadProgress.delete(progressKey);
+            this.cb.onTransferProgress?.(null);
+            this.cb.onFileStatus(true, `Descargado: ${batchRoot || dl.fileName}`);
+          }
         }
         break;
       }
@@ -1809,82 +1921,370 @@ export class RemoteViewerClient {
     void this.sendEncrypted({ kind: "file_download_request", path });
   }
 
-  async uploadFile(file: File, targetDir?: string) {
-    const transferId = crypto.randomUUID();
-    const chunkSize = 128 * 1024;
-    const totalSize = file.size;
-    let offset = 0;
+  cancelActiveTransfer() {
+    this.transferCancelled = true;
+    this.cb.onTransferProgress?.(null);
+  }
 
-    if (totalSize === 0) {
-      await this.sendEncrypted({
-        kind: "file_chunk",
-        transfer_id: transferId,
-        file_name: file.name,
-        target_dir: targetDir ?? null,
-        offset: 0,
-        total_size: 0,
-        data: "",
-        is_last: true,
+  private async waitForControlBuffer(): Promise<void> {
+    const HIGH_WATER = 768 * 1024;
+    const LOW_WATER = 256 * 1024;
+    while (
+      !this.transferCancelled &&
+      this.rtcControlDc &&
+      this.rtcControlDc.readyState === "open" &&
+      this.rtcControlDc.bufferedAmount > HIGH_WATER
+    ) {
+      const dc = this.rtcControlDc;
+      try {
+        dc.bufferedAmountLowThreshold = LOW_WATER;
+      } catch {
+        // ignore
+      }
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          dc.removeEventListener("bufferedamountlow", finish);
+          window.clearTimeout(timer);
+          resolve();
+        };
+        dc.addEventListener("bufferedamountlow", finish, { once: true });
+        const timer = window.setTimeout(finish, 40);
       });
-      return;
     }
+  }
 
-    while (offset < totalSize) {
-      const slice = file.slice(offset, offset + chunkSize);
-      const buf = new Uint8Array(await slice.arrayBuffer());
-      const isLast = offset + buf.length >= totalSize;
-      await this.sendEncrypted({
-        kind: "file_chunk",
-        transfer_id: transferId,
-        file_name: file.name,
-        target_dir: targetDir ?? null,
-        offset,
-        total_size: totalSize,
-        data: bytesToBase64(buf),
-        is_last: isLast,
-      });
-      offset += buf.length;
+  async uploadFile(file: File, targetDir?: string) {
+    await this.uploadBrowserFiles(
+      [{ file, relPath: file.name }],
+      targetDir,
+      file.name
+    );
+  }
+
+  async uploadBrowserFiles(
+    items: { file: File; relPath: string }[],
+    targetDir?: string,
+    label?: string
+  ) {
+    if (items.length === 0) return;
+    this.transferCancelled = false;
+    const chunkSize = 32 * 1024;
+    const totalBytes = items.reduce((acc, it) => acc + it.file.size, 0);
+    const startedAt = performance.now();
+    let transferredBytes = 0;
+    let lastReportMs = 0;
+    const batchLabel = label || (items.length === 1 ? items[0].relPath : `${items.length} archivos`);
+
+    try {
+      for (let idx = 0; idx < items.length; idx++) {
+        if (this.transferCancelled) break;
+        const { file, relPath } = items[idx];
+        const transferId = crypto.randomUUID();
+        const totalSize = file.size;
+
+        if (totalSize === 0) {
+          await this.waitForControlBuffer();
+          await this.sendEncrypted({
+            kind: "file_chunk",
+            transfer_id: transferId,
+            file_name: relPath,
+            target_dir: targetDir ?? null,
+            offset: 0,
+            total_size: 0,
+            data: "",
+            is_last: true,
+            is_dir: false,
+          });
+          continue;
+        }
+
+        let offset = 0;
+        while (offset < totalSize && !this.transferCancelled) {
+          await this.waitForControlBuffer();
+          if (this.transferCancelled) break;
+          const slice = file.slice(offset, offset + chunkSize);
+          const buf = new Uint8Array(await slice.arrayBuffer());
+          const isLast = offset + buf.length >= totalSize;
+          await this.sendEncrypted({
+            kind: "file_chunk",
+            transfer_id: transferId,
+            file_name: relPath,
+            target_dir: targetDir ?? null,
+            offset,
+            total_size: totalSize,
+            data: bytesToBase64(buf),
+            is_last: isLast,
+            is_dir: false,
+          });
+          offset += buf.length;
+          transferredBytes += buf.length;
+
+          const now = performance.now();
+          if (now - lastReportMs >= 120 || isLast) {
+            lastReportMs = now;
+            const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+            this.cb.onTransferProgress?.({
+              direction: "upload",
+              label: batchLabel,
+              currentFile: relPath,
+              fileIndex: idx + 1,
+              totalFiles: items.length,
+              transferredBytes,
+              totalBytes: Math.max(totalBytes, transferredBytes),
+              speedBps: transferredBytes / elapsedSec,
+            });
+          }
+        }
+      }
+    } finally {
+      this.cb.onTransferProgress?.(null);
     }
   }
 
   async pasteFileToHost(file: File, pasteAfterReceive: boolean) {
-    const transferId = crypto.randomUUID();
+    await this.pasteBrowserFilesToHost(
+      [{ file, relPath: file.name }],
+      null,
+      pasteAfterReceive,
+      file.name
+    );
+  }
+
+  async pasteBrowserFilesToHost(
+    items: { file: File; relPath: string }[],
+    clipboardRoot: string | null,
+    pasteAfterReceive: boolean,
+    label?: string
+  ) {
+    if (items.length === 0) return;
+    this.transferCancelled = false;
     const chunkSize = 32 * 1024;
-    const totalSize = file.size;
-    let offset = 0;
+    const totalBytes = items.reduce((acc, it) => acc + it.file.size, 0);
+    const startedAt = performance.now();
+    let transferredBytes = 0;
+    let lastReportMs = 0;
+    const batchLabel = label || clipboardRoot || items[0].relPath;
 
-    if (totalSize === 0) {
-      await this.sendEncrypted({
-        kind: "clipboard_file_paste",
-        transfer_id: transferId,
-        file_name: file.name,
-        offset: 0,
-        total_size: 0,
-        data: "",
-        is_last: true,
-        paste_after_receive: pasteAfterReceive,
-      });
-      return;
-    }
+    try {
+      for (let idx = 0; idx < items.length; idx++) {
+        if (this.transferCancelled) break;
+        const { file, relPath } = items[idx];
+        const isLastItem = idx + 1 === items.length;
+        const transferId = crypto.randomUUID();
+        const totalSize = file.size;
 
-    while (offset < totalSize) {
-      while (this.rtcControlDc && this.rtcControlDc.bufferedAmount > 128 * 1024) {
-        await new Promise((r) => setTimeout(r, 15));
+        if (totalSize === 0) {
+          await this.waitForControlBuffer();
+          await this.sendEncrypted({
+            kind: "clipboard_file_paste",
+            transfer_id: transferId,
+            file_name: relPath,
+            offset: 0,
+            total_size: 0,
+            data: "",
+            is_last: true,
+            paste_after_receive: pasteAfterReceive && isLastItem,
+            is_dir: false,
+            clipboard_root: clipboardRoot,
+          });
+          continue;
+        }
+
+        let offset = 0;
+        while (offset < totalSize && !this.transferCancelled) {
+          await this.waitForControlBuffer();
+          if (this.transferCancelled) break;
+          const slice = file.slice(offset, offset + chunkSize);
+          const buf = new Uint8Array(await slice.arrayBuffer());
+          const isLast = offset + buf.length >= totalSize;
+          await this.sendEncrypted({
+            kind: "clipboard_file_paste",
+            transfer_id: transferId,
+            file_name: relPath,
+            offset,
+            total_size: totalSize,
+            data: bytesToBase64(buf),
+            is_last: isLast,
+            paste_after_receive: pasteAfterReceive && isLastItem,
+            is_dir: false,
+            clipboard_root: clipboardRoot,
+          });
+          offset += buf.length;
+          transferredBytes += buf.length;
+
+          const now = performance.now();
+          if (now - lastReportMs >= 120 || isLast) {
+            lastReportMs = now;
+            const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+            this.cb.onTransferProgress?.({
+              direction: "upload",
+              label: batchLabel,
+              currentFile: relPath,
+              fileIndex: idx + 1,
+              totalFiles: items.length,
+              transferredBytes,
+              totalBytes: Math.max(totalBytes, transferredBytes),
+              speedBps: transferredBytes / elapsedSec,
+            });
+          }
+        }
       }
-      const slice = file.slice(offset, offset + chunkSize);
-      const buf = new Uint8Array(await slice.arrayBuffer());
-      const isLast = offset + buf.length >= totalSize;
-      await this.sendEncrypted({
-        kind: "clipboard_file_paste",
-        transfer_id: transferId,
-        file_name: file.name,
-        offset,
-        total_size: totalSize,
-        data: bytesToBase64(buf),
-        is_last: isLast,
-        paste_after_receive: pasteAfterReceive,
-      });
-      offset += buf.length;
+    } finally {
+      this.cb.onTransferProgress?.(null);
+    }
+  }
+
+  async streamLocalEntriesToHost(params: {
+    entries: LocalTransferEntry[];
+    totalBytes: number;
+    mode: "clipboard_paste" | "upload_dir";
+    targetDir?: string | null;
+    clipboardRoot?: string | null;
+    pasteAfterReceive?: boolean;
+    label?: string;
+  }) {
+    const { entries, totalBytes, mode, targetDir, clipboardRoot, pasteAfterReceive, label } = params;
+    if (entries.length === 0) return;
+    this.transferCancelled = false;
+    const chunkSize = 32 * 1024;
+    const startedAt = performance.now();
+    let transferredBytes = 0;
+    let lastReportMs = 0;
+    const batchLabel = label || clipboardRoot || entries[0].rel_path;
+
+    try {
+      for (let idx = 0; idx < entries.length; idx++) {
+        if (this.transferCancelled) break;
+        const entry = entries[idx];
+        const isLastEntry = idx + 1 === entries.length;
+        const transferId = crypto.randomUUID();
+
+        if (entry.is_dir || entry.size === 0) {
+          await this.waitForControlBuffer();
+          if (mode === "clipboard_paste") {
+            await this.sendEncrypted({
+              kind: "clipboard_file_paste",
+              transfer_id: transferId,
+              file_name: entry.rel_path,
+              offset: 0,
+              total_size: 0,
+              data: "",
+              is_last: true,
+              paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
+              is_dir: entry.is_dir,
+              clipboard_root: clipboardRoot ?? null,
+            });
+          } else {
+            await this.sendEncrypted({
+              kind: "file_chunk",
+              transfer_id: transferId,
+              file_name: entry.rel_path,
+              target_dir: targetDir ?? null,
+              offset: 0,
+              total_size: 0,
+              data: "",
+              is_last: true,
+              is_dir: entry.is_dir,
+            });
+          }
+          continue;
+        }
+
+        let offset = 0;
+        try {
+          while (offset < entry.size && !this.transferCancelled) {
+            await this.waitForControlBuffer();
+            if (this.transferCancelled) break;
+            const dataB64 = await readLocalFileChunk(entry.abs_path, offset, chunkSize);
+            const chunkBytes = dataB64
+              ? Math.floor((dataB64.length * 3) / 4) -
+                (dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0)
+              : 0;
+            if (chunkBytes === 0) {
+              // EOF reached early
+              if (mode === "clipboard_paste") {
+                await this.sendEncrypted({
+                  kind: "clipboard_file_paste",
+                  transfer_id: transferId,
+                  file_name: entry.rel_path,
+                  offset,
+                  total_size: offset,
+                  data: "",
+                  is_last: true,
+                  paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
+                  is_dir: false,
+                  clipboard_root: clipboardRoot ?? null,
+                });
+              } else {
+                await this.sendEncrypted({
+                  kind: "file_chunk",
+                  transfer_id: transferId,
+                  file_name: entry.rel_path,
+                  target_dir: targetDir ?? null,
+                  offset,
+                  total_size: offset,
+                  data: "",
+                  is_last: true,
+                  is_dir: false,
+                });
+              }
+              break;
+            }
+            const isLast = offset + chunkBytes >= entry.size;
+            if (mode === "clipboard_paste") {
+              await this.sendEncrypted({
+                kind: "clipboard_file_paste",
+                transfer_id: transferId,
+                file_name: entry.rel_path,
+                offset,
+                total_size: entry.size,
+                data: dataB64,
+                is_last: isLast,
+                paste_after_receive: Boolean(pasteAfterReceive) && isLastEntry,
+                is_dir: false,
+                clipboard_root: clipboardRoot ?? null,
+              });
+            } else {
+              await this.sendEncrypted({
+                kind: "file_chunk",
+                transfer_id: transferId,
+                file_name: entry.rel_path,
+                target_dir: targetDir ?? null,
+                offset,
+                total_size: entry.size,
+                data: dataB64,
+                is_last: isLast,
+                is_dir: false,
+              });
+            }
+            offset += chunkBytes;
+            transferredBytes += chunkBytes;
+
+            const now = performance.now();
+            if (now - lastReportMs >= 120 || isLast) {
+              lastReportMs = now;
+              const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+              this.cb.onTransferProgress?.({
+                direction: "upload",
+                label: batchLabel,
+                currentFile: entry.rel_path,
+                fileIndex: idx + 1,
+                totalFiles: entries.length,
+                transferredBytes,
+                totalBytes: Math.max(totalBytes, transferredBytes),
+                speedBps: transferredBytes / elapsedSec,
+              });
+            }
+          }
+        } finally {
+          await closeLocalFileReader(entry.abs_path);
+        }
+      }
+    } finally {
+      this.cb.onTransferProgress?.(null);
     }
   }
 }

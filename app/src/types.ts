@@ -167,6 +167,31 @@ export interface ClipboardFileInfo {
   name: string;
   path: string;
   size: number;
+  is_dir?: boolean;
+}
+
+export interface LocalTransferEntry {
+  abs_path: string;
+  rel_path: string;
+  size: number;
+  is_dir: boolean;
+}
+
+export interface ExpandedLocalBatch {
+  roots: string[];
+  entries: LocalTransferEntry[];
+  total_bytes: number;
+}
+
+export interface TransferProgress {
+  direction: "upload" | "download";
+  label: string;
+  currentFile: string;
+  fileIndex: number;
+  totalFiles: number;
+  transferredBytes: number;
+  totalBytes: number;
+  speedBps: number;
 }
 
 export type AgentEvent =

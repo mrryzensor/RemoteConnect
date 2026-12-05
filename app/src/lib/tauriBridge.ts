@@ -458,6 +458,62 @@ export async function saveClipboardFileToLocal(
   });
 }
 
+export async function writeDownloadChunk(params: {
+  transferId: string;
+  relPath: string;
+  offset: number;
+  dataB64: string;
+  isLast: boolean;
+  isDir: boolean;
+  copyToClipboard: boolean;
+  clipboardRoot?: string | null;
+}): Promise<string | null> {
+  return invoke<string | null>("write_download_chunk", {
+    transferId: params.transferId,
+    relPath: params.relPath,
+    offset: params.offset,
+    dataB64: params.dataB64,
+    isLast: params.isLast,
+    isDir: params.isDir,
+    copyToClipboard: params.copyToClipboard,
+    clipboardRoot: params.clipboardRoot ?? null,
+  });
+}
+
+export async function getLocalClipboardPaths(): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  try {
+    return await invoke<string[]>("get_local_clipboard_paths");
+  } catch {
+    return [];
+  }
+}
+
+export async function expandLocalPaths(paths: string[]): Promise<{
+  roots: string[];
+  entries: { abs_path: string; rel_path: string; size: number; is_dir: boolean }[];
+  total_bytes: number;
+}> {
+  return invoke("expand_local_paths", { paths });
+}
+
+export async function readLocalFileChunk(
+  absPath: string,
+  offset: number,
+  length: number
+): Promise<string> {
+  return invoke<string>("read_local_file_chunk", { absPath, offset, length });
+}
+
+export async function closeLocalFileReader(absPath: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    await invoke("close_local_file_reader", { absPath });
+  } catch {
+    // ignore
+  }
+}
+
 export async function setViewerKeyboardGrab(active: boolean): Promise<void> {
   if (!isTauriEnv()) return;
   try {

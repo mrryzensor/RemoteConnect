@@ -379,11 +379,11 @@ impl P2pManager {
             return false;
         };
         let wait_start = std::time::Instant::now();
-        while dc.buffered_amount().await > 192 * 1024
+        while dc.buffered_amount().await > 768 * 1024
             && self.control_ready.load(Ordering::Acquire)
-            && wait_start.elapsed() < std::time::Duration::from_secs(5)
+            && wait_start.elapsed() < std::time::Duration::from_secs(30)
         {
-            tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         }
         if dc.send_text(json).await.is_err() {
             self.control_ready.store(false, Ordering::Release);

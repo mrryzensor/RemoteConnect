@@ -34,29 +34,37 @@ pub fn set_clipboard_text(text: &str) -> bool {
     }
 }
 
-/// Read file paths currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
+/// Read raw file/folder paths currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
 #[cfg(target_os = "windows")]
-pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
+pub fn get_clipboard_file_paths() -> Vec<String> {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
     use clipboard_win::{formats, get_clipboard};
 
-    let Ok(paths): Result<Vec<String>, _> = get_clipboard(formats::FileList) else {
-        return vec![];
-    };
+    get_clipboard(formats::FileList).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_clipboard_file_paths() -> Vec<String> {
+    vec![]
+}
+
+/// Read file and folder entries currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
+#[cfg(target_os = "windows")]
+pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
+    let paths = get_clipboard_file_paths();
 
     paths
         .into_iter()
         .filter_map(|p| {
             let path = Path::new(&p);
             let meta = fs::metadata(path).ok()?;
-            if meta.is_dir() {
-                return None;
-            }
+            let is_dir = meta.is_dir();
             let name = path.file_name()?.to_string_lossy().to_string();
             Some(ClipboardFileInfo {
                 name,
                 path: p,
-                size: meta.len(),
+                size: if is_dir { 0 } else { meta.len() },
+                is_dir,
             })
         })
         .collect()

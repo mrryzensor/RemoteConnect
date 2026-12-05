@@ -38,6 +38,8 @@ import {
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  expandLocalPaths,
+  getLocalClipboardPaths,
   isTauriEnv,
   onViewerMicPcm,
   onViewerSystemKey,
@@ -61,6 +63,7 @@ import {
   type DisplayInfo,
   type FileEntry,
   type SessionPermissions,
+  type TransferProgress,
   type UserPreferences,
 } from "../types";
 import { RemoteViewerClient } from "../lib/viewerClient";
@@ -233,7 +236,7 @@ export function RemoteViewer({
     };
   }, []);
   const fitSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const [androidImeOpen, setAndroidImeOpen] = useState<boolean>(false);
+  const [, setAndroidImeOpen] = useState<boolean>(false);
   const androidImeHeightRef = useRef<number>(0);
 
   const recomputeFitSize = () => {
@@ -272,6 +275,7 @@ export function RemoteViewer({
   >("connecting");
   const statusRef = useRef(status);
   statusRef.current = status;
+  const pasteHandledAtRef = useRef<number>(0);
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
   const [retryPin, setRetryPin] = useState(pin || "");
   const [showRetryPin, setShowRetryPin] = useState(false);
@@ -312,6 +316,7 @@ export function RemoteViewer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const autoLandscapeFsRef = useRef(false);
   const [toolbarRevealed, setToolbarRevealed] = useState(false);
+  const [androidMenuMinimized, setAndroidMenuMinimized] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
   const hideToolbarTimerRef = useRef<number | null>(null);
 
@@ -332,11 +337,18 @@ export function RemoteViewer({
 
   // File manager state
   const [showFiles, setShowFiles] = useState(false);
+  const showFilesRef = useRef(false);
+  showFilesRef.current = showFiles;
   const [currentPath, setCurrentPath] = useState("");
+  const currentPathRef = useRef("");
+  currentPathRef.current = currentPath;
   const [parentPath, setParentPath] = useState<string | null>(null);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileStatus, setFileStatus] = useState<string | null>(null);
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
+  const permissionsRef = useRef<SessionPermissions>(permissions);
+  permissionsRef.current = permissions;
 
   // Backstage, Privacy Screen & Remote Reboot state
   const [showBackstage, setShowBackstage] = useState(false);
@@ -537,13 +549,16 @@ export function RemoteViewer({
       },
       onClipboardFiles: (files) => {
         setRemoteCopiedFiles(files);
-        // Auto-sync copied remote files (<= 25 MB total) straight onto the local Desktop clipboard
-        // so the user can immediately press Ctrl+V on their viewer PC!
+        // Auto-sync small copied remote files (<= 25 MB total, excluding folders) straight onto the
+        // local Desktop clipboard so the user can immediately press Ctrl+V on their viewer PC.
+        // Folders and large files (>25 MB) stay in the floating bar for one-click streaming download.
+        const hasDir = files.some((f) => f.is_dir);
         const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
         if (
           isTauriEnv() &&
           !isTouchDevice &&
           files.length > 0 &&
+          !hasDir &&
           totalBytes <= 25 * 1024 * 1024
         ) {
           files.forEach((f) => client.requestFileDownload(f.path));
@@ -559,6 +574,12 @@ export function RemoteViewer({
         setParentPath(data.parentPath);
         setEntries(data.entries);
         setFileError(data.error);
+      },
+      onFileSavedToLocal: (savedPath, label) => {
+        flashToast(`Listo para pegar (Ctrl+V): ${label} • Guardado en: ${savedPath}`);
+      },
+      onTransferProgress: (progress) => {
+        setTransferProgress(progress);
       },
       onFileDownloadComplete: (fileName, blob) => {
         if (isTauriEnv()) {
@@ -1739,6 +1760,40 @@ export function RemoteViewer({
     clientRef.current?.resumeAudio();
 
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
+      if (isTauriEnv() && permissions.allow_file_transfer && permissions.allow_clipboard) {
+        const triggerTs = performance.now();
+        window.setTimeout(() => {
+          if (pasteHandledAtRef.current >= triggerTs) return;
+          void getLocalClipboardPaths().then(async (localPaths) => {
+            if (localPaths.length > 0) {
+              try {
+                flashToast("Preparando archivos/carpetas para pegar...");
+                const batch = await expandLocalPaths(localPaths);
+                if (batch.entries.length > 0) {
+                  const label =
+                    batch.roots.length === 1 ? batch.roots[0] : `${batch.roots.length} elementos`;
+                  flashToast(`Enviando ${label} (${formatBytes(batch.total_bytes)})...`);
+                  await clientRef.current?.streamLocalEntriesToHost({
+                    entries: batch.entries,
+                    totalBytes: batch.total_bytes,
+                    mode: "clipboard_paste",
+                    clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+                    pasteAfterReceive: true,
+                    label,
+                  });
+                }
+              } catch (err) {
+                flashToast(`Error leyendo carpeta/archivo local: ${String(err)}`);
+              }
+            } else if (permissionsRef.current.allow_input) {
+              clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
+              clientRef.current?.sendKeyEvent("KeyV", "v", true);
+              clientRef.current?.sendKeyEvent("KeyV", "v", false);
+              clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+            }
+          });
+        }, 120);
+      }
       return;
     }
 
@@ -2036,22 +2091,114 @@ export function RemoteViewer({
     }
   };
 
+  // Native Tauri OS drag-and-drop listener (supports full folders and multi-GB files with zero RAM bloat)
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    void getCurrentWindow()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type !== "drop") return;
+        if (statusRef.current !== "connected") return;
+        const paths = event.payload.paths || [];
+        if (paths.length === 0) return;
+        if (!permissionsRef.current.allow_file_transfer) {
+          flashToast("El anfitrión no habilitó la transferencia de archivos");
+          return;
+        }
+        try {
+          flashToast("Analizando archivos y carpetas a enviar...");
+          const batch = await expandLocalPaths(paths);
+          if (batch.entries.length === 0) return;
+          const label =
+            batch.roots.length === 1 ? batch.roots[0] : `${batch.roots.length} elementos`;
+          if (showFilesRef.current && currentPathRef.current) {
+            setFileStatus(`Subiendo ${label} (${formatBytes(batch.total_bytes)})...`);
+            await clientRef.current?.streamLocalEntriesToHost({
+              entries: batch.entries,
+              totalBytes: batch.total_bytes,
+              mode: "upload_dir",
+              targetDir: currentPathRef.current,
+              label,
+            });
+            clientRef.current?.requestFileList(currentPathRef.current);
+          } else {
+            flashToast(`Enviando ${label} (${formatBytes(batch.total_bytes)})...`);
+            await clientRef.current?.streamLocalEntriesToHost({
+              entries: batch.entries,
+              totalBytes: batch.total_bytes,
+              mode: "clipboard_paste",
+              clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+              pasteAfterReceive: false,
+              label,
+            });
+            flashToast(`Enviado al anfitrión: ${label}`);
+          }
+        } catch (err) {
+          flashToast(`Error al transferir: ${String(err)}`);
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (showFiles || status !== "connected" || isEditableTarget(e.target)) return;
-    const files = Array.from(e.clipboardData.files || []);
-    if (files.length > 0 && permissions.allow_file_transfer && permissions.allow_clipboard) {
+    pasteHandledAtRef.current = performance.now();
+    const domFiles = Array.from(e.clipboardData.files || []);
+    const plainText = e.clipboardData.getData("text/plain");
+
+    if (permissions.allow_file_transfer && permissions.allow_clipboard && isTauriEnv()) {
+      // Prevent default synchronously before awaiting OS clipboard inspection
+      if (domFiles.length > 0 || !plainText) {
+        e.preventDefault();
+      }
+      const localPaths = await getLocalClipboardPaths();
+      if (localPaths.length > 0) {
+        e.preventDefault();
+        try {
+          flashToast("Preparando archivos/carpetas para pegar...");
+          const batch = await expandLocalPaths(localPaths);
+          if (batch.entries.length > 0) {
+            const label =
+              batch.roots.length === 1 ? batch.roots[0] : `${batch.roots.length} elementos`;
+            flashToast(`Enviando ${label} (${formatBytes(batch.total_bytes)})...`);
+            await clientRef.current?.streamLocalEntriesToHost({
+              entries: batch.entries,
+              totalBytes: batch.total_bytes,
+              mode: "clipboard_paste",
+              clipboardRoot: batch.roots.length === 1 ? batch.roots[0] : null,
+              pasteAfterReceive: true,
+              label,
+            });
+            return;
+          }
+        } catch (err) {
+          flashToast(`Error leyendo carpeta/archivo local: ${String(err)}`);
+          return;
+        }
+      }
+    }
+
+    if (domFiles.length > 0 && permissions.allow_file_transfer && permissions.allow_clipboard) {
       e.preventDefault();
-      for (const file of files) {
+      for (const file of domFiles) {
         flashToast(`Enviando archivo con Ctrl+V: ${file.name}...`);
         await clientRef.current?.pasteFileToHost(file, true);
       }
       return;
     }
 
-    const text = e.clipboardData.getData("text/plain");
-    if (text && permissions.allow_clipboard) {
+    if (plainText && permissions.allow_clipboard) {
       e.preventDefault();
-      clientRef.current?.sendClipboard(text);
+      clientRef.current?.sendClipboard(plainText);
     }
     if (permissions.allow_input) {
       clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
@@ -2063,14 +2210,66 @@ export function RemoteViewer({
 
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    // In Tauri desktop, native onDragDropEvent handles OS file & folder drops directly from disk.
+    if (isTauriEnv()) return;
     if (!permissions.allow_file_transfer) {
       flashToast("El anfitrión no habilitó la transferencia de archivos");
       return;
     }
-    const files = Array.from(e.dataTransfer.files || []);
-    for (const file of files) {
-      flashToast(`Enviando archivo al anfitrión: ${file.name}...`);
-      await clientRef.current?.pasteFileToHost(file, false);
+
+    // Browser fallback: recursively traverse dropped directories via webkitGetAsEntry
+    type WebkitEntry = {
+      isFile: boolean;
+      isDirectory: boolean;
+      name: string;
+      file?: (cb: (f: File) => void, err?: (e: unknown) => void) => void;
+      createReader?: () => { readEntries: (cb: (entries: WebkitEntry[]) => void) => void };
+    };
+    const collected: { file: File; relPath: string }[] = [];
+    const walkEntry = async (entry: WebkitEntry, prefix: string): Promise<void> => {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isFile && entry.file) {
+        const f = await new Promise<File | null>((res) =>
+          entry.file!((file) => res(file), () => res(null))
+        );
+        if (f) collected.push({ file: f, relPath: rel });
+      } else if (entry.isDirectory && entry.createReader) {
+        const reader = entry.createReader();
+        while (true) {
+          const batch = await new Promise<WebkitEntry[]>((res) =>
+            reader.readEntries((list) => res(list))
+          );
+          if (batch.length === 0) break;
+          for (const child of batch) {
+            await walkEntry(child, rel);
+          }
+        }
+      }
+    };
+
+    const items = Array.from(e.dataTransfer.items || []);
+    let topRoot: string | null = null;
+    const entries: WebkitEntry[] = items
+      .map((it) => it.webkitGetAsEntry?.() as unknown as WebkitEntry | null)
+      .filter((en): en is WebkitEntry => Boolean(en));
+
+    if (entries.length > 0) {
+      if (entries.length === 1 && entries[0].isDirectory) {
+        topRoot = entries[0].name;
+      }
+      for (const en of entries) {
+        await walkEntry(en, "");
+      }
+    } else {
+      for (const f of Array.from(e.dataTransfer.files || [])) {
+        collected.push({ file: f, relPath: f.name });
+      }
+    }
+
+    if (collected.length > 0) {
+      const label = topRoot || (collected.length === 1 ? collected[0].relPath : `${collected.length} archivos`);
+      flashToast(`Enviando al anfitrión: ${label}...`);
+      await clientRef.current?.pasteBrowserFilesToHost(collected, topRoot, false, label);
     }
   };
 
@@ -2144,12 +2343,13 @@ export function RemoteViewer({
   };
 
   const isImmersive = isFullscreen || phoneWindowMode;
+  const isAndroidMenuHidden = isTouchDevice && (isImmersive ? !toolbarRevealed : androidMenuMinimized);
 
   return (
     <div
       className={`viewer-shell ${isImmersive ? "fullscreen" : ""} ${
         isImmersive && toolbarRevealed ? "toolbar-revealed" : ""
-      }`}
+      } ${!isImmersive && androidMenuMinimized ? "toolbar-minimized" : ""}`}
     >
       {isImmersive && !toolbarRevealed && !isTouchDevice && (
         <div
@@ -2210,7 +2410,7 @@ export function RemoteViewer({
         </div>
       )}
 
-      {isImmersive && !toolbarRevealed && isTouchDevice && (
+      {isAndroidMenuHidden && (
         <div className={`android-fab-hub ${fabOpen ? "open" : ""}`}>
           <div className="android-fab-cascade" aria-hidden={!fabOpen}>
             <button
@@ -2220,7 +2420,8 @@ export function RemoteViewer({
               onClick={(e) => {
                 e.stopPropagation();
                 setFabOpen(false);
-                revealToolbar();
+                setAndroidMenuMinimized(false);
+                if (isImmersive) revealToolbar();
               }}
             >
               <span className="android-fab-label">Menú</span>
@@ -2235,7 +2436,14 @@ export function RemoteViewer({
               style={{ transitionDelay: fabOpen ? "30ms" : "65ms" }}
               onClick={(e) => {
                 e.stopPropagation();
-                setShowSpecialKeys((v) => !v);
+                setShowSpecialKeys((v) => {
+                  const next = !v;
+                  if (next) {
+                    setAndroidImeOpen(false);
+                    mobileInputRef.current?.blur();
+                  }
+                  return next;
+                });
                 setFabOpen(false);
               }}
             >
@@ -2492,12 +2700,34 @@ export function RemoteViewer({
                   +
                 </button>
               </div>
+              {permissions.allow_input && (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setShowSpecialKeys(false);
+                    mobileInputRef.current?.focus({ preventScroll: true });
+                  }}
+                  title="Abrir teclado virtual"
+                >
+                  <Keyboard size={14} />
+                  Teclado
+                </button>
+              )}
               <button
                 className={`btn btn-sm ${showSpecialKeys ? "btn-primary" : "btn-secondary"}`}
-                onClick={() => setShowSpecialKeys((s) => !s)}
+                onClick={() => {
+                  setShowSpecialKeys((s) => {
+                    const next = !s;
+                    if (next) {
+                      setAndroidImeOpen(false);
+                      mobileInputRef.current?.blur();
+                    }
+                    return next;
+                  });
+                }}
                 title="Mostrar / ocultar barra de teclas especiales Windows"
               >
-                <Keyboard size={14} />
+                <Sliders size={14} />
                 Teclas
               </button>
             </>
@@ -2751,14 +2981,18 @@ export function RemoteViewer({
             Desconectar
           </button>
 
-          {isImmersive && toolbarRevealed && (
+          {((isImmersive && toolbarRevealed) || (isTouchDevice && !isImmersive && !androidMenuMinimized)) && (
             <button
               className="btn btn-secondary btn-sm"
               onClick={() => {
-                setToolbarRevealed(false);
+                if (isImmersive) {
+                  setToolbarRevealed(false);
+                } else {
+                  setAndroidMenuMinimized(true);
+                }
                 setShowSettings(false);
               }}
-              title="Ocultar barra de menú"
+              title="Minimizar barra de menú"
             >
               <ChevronUp size={14} />
               Ocultar
@@ -2766,7 +3000,7 @@ export function RemoteViewer({
           )}
         </div>
 
-        {showSettings && (!isImmersive || toolbarRevealed) && (
+        {showSettings && (!isImmersive || toolbarRevealed) && !androidMenuMinimized && (
           <div className="viewer-settings-bar">
             <div className="viewer-settings-presets">
               <button
@@ -2906,8 +3140,12 @@ export function RemoteViewer({
               Copiado en el equipo remoto:{" "}
               <strong>
                 {remoteCopiedFiles.length === 1
-                  ? `${remoteCopiedFiles[0].name} (${formatBytes(remoteCopiedFiles[0].size)})`
-                  : `${remoteCopiedFiles.length} archivos`}
+                  ? `${remoteCopiedFiles[0].name} (${
+                      remoteCopiedFiles[0].is_dir
+                        ? "Carpeta"
+                        : formatBytes(remoteCopiedFiles[0].size)
+                    })`
+                  : `${remoteCopiedFiles.length} elementos`}
               </strong>
             </span>
             <button
@@ -2929,6 +3167,55 @@ export function RemoteViewer({
             >
               <X size={14} />
             </button>
+          </div>
+        )}
+
+        {transferProgress && !showFiles && (
+          <div
+            className="clipboard-float-bar"
+            style={{
+              flexDirection: "column",
+              alignItems: "stretch",
+              minWidth: 280,
+              maxWidth: 440,
+              gap: 6,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12.5 }}>
+              <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {transferProgress.direction === "upload" ? "Enviando" : "Descargando"}: {transferProgress.label}
+              </strong>
+              <button
+                className="icon-btn"
+                onClick={() => clientRef.current?.cancelActiveTransfer()}
+                title="Cancelar transferencia"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ height: 6, borderRadius: 999, background: "rgba(255,255,255,0.16)", overflow: "hidden" }}>
+              <div
+                style={{
+                  width: `${
+                    transferProgress.totalBytes > 0
+                      ? Math.min(100, Math.round((transferProgress.transferredBytes / transferProgress.totalBytes) * 100))
+                      : 0
+                  }%`,
+                  height: "100%",
+                  background: "var(--accent)",
+                  transition: "width 120ms linear",
+                }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5, opacity: 0.85 }}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {transferProgress.fileIndex}/{transferProgress.totalFiles} · {transferProgress.currentFile}
+              </span>
+              <span style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                {formatBytes(transferProgress.transferredBytes)} / {formatBytes(transferProgress.totalBytes)}
+                {transferProgress.speedBps > 0 ? ` · ${formatBytes(transferProgress.speedBps)}/s` : ""}
+              </span>
+            </div>
           </div>
         )}
 
@@ -3098,7 +3385,7 @@ export function RemoteViewer({
         />
       )}
 
-      {showSpecialKeys && !androidImeOpen && permissions.allow_input && (
+      {showSpecialKeys && permissions.allow_input && (
         <div className="special-keys-dock">
           <div className="special-keys-row">
             <button
@@ -3436,13 +3723,18 @@ export function RemoteViewer({
           entries={entries}
           error={fileError}
           statusMsg={fileStatus}
+          transferProgress={transferProgress}
           onNavigate={(path) => clientRef.current?.requestFileList(path)}
-          onDownload={(path) => clientRef.current?.requestFileDownload(path)}
-          onUpload={async (file, targetDir) => {
-            setFileStatus(`Subiendo ${file.name}...`);
-            await clientRef.current?.uploadFile(file, targetDir);
+          onDownload={(path, isDir) => {
+            setFileStatus(isDir ? "Preparando descarga de carpeta..." : "Iniciando descarga...");
+            clientRef.current?.requestFileDownload(path);
+          }}
+          onUploadFiles={async (items, targetDir, label) => {
+            setFileStatus(`Subiendo ${label || items[0]?.relPath || "archivos"}...`);
+            await clientRef.current?.uploadBrowserFiles(items, targetDir, label);
             clientRef.current?.requestFileList(targetDir);
           }}
+          onCancelTransfer={() => clientRef.current?.cancelActiveTransfer()}
           onClose={() => setShowFiles(false)}
         />
       )}

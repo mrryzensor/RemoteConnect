@@ -126,12 +126,14 @@ impl Default for SessionPermissions {
     }
 }
 
-/// Information about a file currently on the remote clipboard (Ctrl+C).
+/// Information about a file or folder currently on the remote clipboard (Ctrl+C).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipboardFileInfo {
     pub name: String,
     pub path: String,
     pub size: u64,
+    #[serde(default)]
+    pub is_dir: bool,
 }
 
 /// Information about a physical monitor on the Host.
@@ -204,8 +206,9 @@ pub enum SessionMessage {
     /// Host notifies Viewer that file(s) were copied to Host clipboard (Ctrl+C).
     ClipboardFilesAvailable { files: Vec<ClipboardFileInfo> },
 
-    /// Chunk of a file pasted via Ctrl+V from Viewer -> Host.
-    /// When `paste_after_receive` is true, Host places file in clipboard (CF_HDROP) and triggers Ctrl+V.
+    /// Chunk of a file or folder entry pasted via Ctrl+V from Viewer -> Host.
+    /// When `paste_after_receive` is true, Host places the file (or `clipboard_root` folder)
+    /// in clipboard (CF_HDROP) and triggers Ctrl+V.
     ClipboardFilePaste {
         transfer_id: String,
         file_name: String,
@@ -214,6 +217,10 @@ pub enum SessionMessage {
         data: String,
         is_last: bool,
         paste_after_receive: bool,
+        #[serde(default)]
+        is_dir: bool,
+        #[serde(default)]
+        clipboard_root: Option<String>,
     },
 
     /// Request directory listing from Host.
@@ -230,7 +237,7 @@ pub enum SessionMessage {
     /// Viewer requests downloading a file from Host.
     FileDownloadRequest { path: String },
 
-    /// Chunk of a file being transferred (Host -> Viewer or Viewer -> Host).
+    /// Chunk of a file or folder entry being transferred (Host -> Viewer or Viewer -> Host).
     FileChunk {
         transfer_id: String,
         file_name: String,
@@ -241,6 +248,20 @@ pub enum SessionMessage {
         /// Base64-encoded chunk bytes.
         data: String,
         is_last: bool,
+        #[serde(default)]
+        is_dir: bool,
+        #[serde(default)]
+        batch_id: Option<String>,
+        #[serde(default)]
+        batch_root: Option<String>,
+        #[serde(default)]
+        batch_total_files: Option<u32>,
+        #[serde(default)]
+        batch_file_index: Option<u32>,
+        #[serde(default)]
+        batch_total_bytes: Option<u64>,
+        #[serde(default)]
+        batch_is_last: bool,
     },
 
     /// Acknowledgement / status for file transfers.

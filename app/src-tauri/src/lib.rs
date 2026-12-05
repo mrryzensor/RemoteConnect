@@ -524,6 +524,32 @@ enum HeadlessIpcCmd {
     },
 }
 
+struct ActiveLocalDownload {
+    path: PathBuf,
+    file: std::fs::File,
+    cursor: u64,
+}
+
+struct ActiveLocalRead {
+    file: std::fs::File,
+    cursor: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LocalTransferEntry {
+    abs_path: String,
+    rel_path: String,
+    size: u64,
+    is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ExpandedLocalBatch {
+    roots: Vec<String>,
+    entries: Vec<LocalTransferEntry>,
+    total_bytes: u64,
+}
+
 struct DesktopState {
     config: Mutex<AppConfig>,
     agent: Mutex<Option<AgentHandle>>,
@@ -534,6 +560,8 @@ struct DesktopState {
     viewer_active: AtomicBool,
     viewer_mic_active: std::sync::Arc<AtomicBool>,
     viewer_mic_muted: std::sync::Arc<AtomicBool>,
+    active_downloads: Mutex<std::collections::HashMap<String, ActiveLocalDownload>>,
+    active_local_reads: Mutex<std::collections::HashMap<String, ActiveLocalRead>>,
 }
 
 impl DesktopState {
@@ -2188,6 +2216,321 @@ fn save_clipboard_file_to_local(
     Ok(path_str)
 }
 
+fn sanitize_local_rel_path(raw: &str) -> PathBuf {
+    use std::path::{Component, Path};
+    let normalized = raw.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for segment in normalized.split('/') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+            continue;
+        }
+        let clean: String = trimmed
+            .chars()
+            .map(|c| match c {
+                ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+                c if c.is_control() => '_',
+                _ => c,
+            })
+            .collect();
+        let clean = clean.trim_end_matches(|c| c == '.' || c == ' ').to_string();
+        if clean.is_empty() || clean == "." || clean == ".." {
+            continue;
+        }
+        for comp in Path::new(&clean).components() {
+            if let Component::Normal(os) = comp {
+                out.push(os);
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push("remote-file");
+    }
+    out
+}
+
+fn local_download_base_dir() -> PathBuf {
+    #[cfg(not(target_os = "android"))]
+    {
+        remoteconnect_agent::files::default_download_dir().join("RemoteConnect")
+    }
+    #[cfg(target_os = "android")]
+    {
+        std::env::temp_dir().join("RemoteConnect")
+    }
+}
+
+#[tauri::command]
+fn write_download_chunk(
+    state: State<'_, DesktopState>,
+    transfer_id: String,
+    rel_path: String,
+    offset: u64,
+    data_b64: String,
+    is_last: bool,
+    is_dir: bool,
+    copy_to_clipboard: bool,
+    clipboard_root: Option<String>,
+) -> Result<Option<String>, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::io::{Seek, SeekFrom, Write};
+
+    let base_dir = local_download_base_dir();
+    fs::create_dir_all(&base_dir)
+        .map_err(|e| format!("No se pudo crear carpeta de descargas: {}", e))?;
+
+    let safe_rel = sanitize_local_rel_path(&rel_path);
+    let dest_path = base_dir.join(&safe_rel);
+
+    if is_dir {
+        fs::create_dir_all(&dest_path)
+            .map_err(|e| format!("Error creando subcarpeta: {}", e))?;
+        let clip_target = if let Some(root) = clipboard_root
+            .as_deref()
+            .filter(|r| !r.trim().is_empty())
+        {
+            base_dir.join(sanitize_local_rel_path(root))
+        } else {
+            dest_path.clone()
+        };
+        let path_str = clip_target.to_string_lossy().to_string();
+        #[cfg(not(target_os = "android"))]
+        if copy_to_clipboard {
+            let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+        }
+        return Ok(Some(path_str));
+    }
+
+    let bytes = if data_b64.is_empty() {
+        Vec::new()
+    } else {
+        B64.decode(data_b64.as_bytes())
+            .map_err(|e| format!("Invalid chunk payload: {}", e))?
+    };
+
+    let mut map = state.active_downloads.lock().unwrap();
+    if !map.contains_key(&transfer_id) {
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Error creando carpeta destino: {}", e))?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .open(&dest_path)
+            .map_err(|e| format!("Error abriendo archivo destino: {}", e))?;
+        map.insert(
+            transfer_id.clone(),
+            ActiveLocalDownload {
+                path: dest_path,
+                file,
+                cursor: 0,
+            },
+        );
+    }
+
+    let write_res = if let Some(active) = map.get_mut(&transfer_id) {
+        (|| -> std::io::Result<()> {
+            if active.cursor != offset {
+                active.file.seek(SeekFrom::Start(offset))?;
+                active.cursor = offset;
+            }
+            if !bytes.is_empty() {
+                active.file.write_all(&bytes)?;
+                active.cursor += bytes.len() as u64;
+            }
+            if is_last {
+                active.file.flush()?;
+            }
+            Ok(())
+        })()
+    } else {
+        Ok(())
+    };
+
+    if let Err(e) = write_res {
+        map.remove(&transfer_id);
+        return Err(format!("Error escribiendo archivo: {}", e));
+    }
+
+    if is_last {
+        if let Some(finished) = map.remove(&transfer_id) {
+            let clip_target = if let Some(root) = clipboard_root
+                .as_deref()
+                .filter(|r| !r.trim().is_empty())
+            {
+                base_dir.join(sanitize_local_rel_path(root))
+            } else {
+                finished.path.clone()
+            };
+            let path_str = clip_target.to_string_lossy().to_string();
+            #[cfg(not(target_os = "android"))]
+            if copy_to_clipboard {
+                let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+            }
+            return Ok(Some(path_str));
+        }
+    }
+
+    Ok(None)
+}
+
+#[tauri::command]
+fn get_local_clipboard_paths() -> Vec<String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        remoteconnect_agent::clipboard::get_clipboard_file_paths()
+    }
+    #[cfg(target_os = "android")]
+    {
+        vec![]
+    }
+}
+
+fn walk_local_dir_recursive(
+    root_abs: &std::path::Path,
+    rel_prefix: &str,
+    entries: &mut Vec<LocalTransferEntry>,
+    total_bytes: &mut u64,
+) -> Result<(), String> {
+    let rd = fs::read_dir(root_abs)
+        .map_err(|e| format!("No se pudo leer la carpeta '{}': {}", root_abs.display(), e))?;
+    let mut children: Vec<_> = rd.flatten().collect();
+    children.sort_by_key(|e| e.file_name());
+
+    if children.is_empty() {
+        entries.push(LocalTransferEntry {
+            abs_path: root_abs.to_string_lossy().to_string(),
+            rel_path: rel_prefix.to_string(),
+            size: 0,
+            is_dir: true,
+        });
+        return Ok(());
+    }
+
+    for child in children {
+        let child_path = child.path();
+        let meta = match fs::symlink_metadata(&child_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = child.file_name().to_string_lossy().to_string();
+        let child_rel = if rel_prefix.is_empty() {
+            name
+        } else {
+            format!("{}/{}", rel_prefix, name)
+        };
+        if meta.is_dir() {
+            walk_local_dir_recursive(&child_path, &child_rel, entries, total_bytes)?;
+        } else if meta.is_file() {
+            let sz = meta.len();
+            *total_bytes = total_bytes.saturating_add(sz);
+            entries.push(LocalTransferEntry {
+                abs_path: child_path.to_string_lossy().to_string(),
+                rel_path: child_rel,
+                size: sz,
+                is_dir: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn expand_local_paths(paths: Vec<String>) -> Result<ExpandedLocalBatch, String> {
+    let mut roots = Vec::new();
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for raw in paths {
+        let p = std::path::Path::new(&raw);
+        let Ok(meta) = fs::metadata(p) else {
+            continue;
+        };
+        let base_name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".into());
+        roots.push(base_name.clone());
+        if meta.is_dir() {
+            walk_local_dir_recursive(p, &base_name, &mut entries, &mut total_bytes)?;
+        } else if meta.is_file() {
+            let sz = meta.len();
+            total_bytes = total_bytes.saturating_add(sz);
+            entries.push(LocalTransferEntry {
+                abs_path: raw,
+                rel_path: base_name,
+                size: sz,
+                is_dir: false,
+            });
+        }
+    }
+
+    Ok(ExpandedLocalBatch {
+        roots,
+        entries,
+        total_bytes,
+    })
+}
+
+#[tauri::command]
+fn read_local_file_chunk(
+    state: State<'_, DesktopState>,
+    abs_path: String,
+    offset: u64,
+    length: usize,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut map = state.active_local_reads.lock().unwrap();
+    if !map.contains_key(&abs_path) {
+        let file = std::fs::File::open(&abs_path)
+            .map_err(|e| format!("No se pudo abrir '{}': {}", abs_path, e))?;
+        map.insert(abs_path.clone(), ActiveLocalRead { file, cursor: 0 });
+    }
+
+    let read_res = if let Some(active) = map.get_mut(&abs_path) {
+        (|| -> std::io::Result<Vec<u8>> {
+            if active.cursor != offset {
+                active.file.seek(SeekFrom::Start(offset))?;
+                active.cursor = offset;
+            }
+            let cap = length.min(256 * 1024);
+            let mut buf = vec![0u8; cap];
+            let n = active.file.read(&mut buf)?;
+            buf.truncate(n);
+            active.cursor += n as u64;
+            Ok(buf)
+        })()
+    } else {
+        Ok(Vec::new())
+    };
+
+    match read_res {
+        Ok(bytes) => {
+            if bytes.is_empty() {
+                map.remove(&abs_path);
+            }
+            Ok(B64.encode(&bytes))
+        }
+        Err(e) => {
+            map.remove(&abs_path);
+            Err(format!("Error leyendo archivo: {}", e))
+        }
+    }
+}
+
+#[tauri::command]
+fn close_local_file_reader(state: State<'_, DesktopState>, abs_path: String) {
+    let mut map = state.active_local_reads.lock().unwrap();
+    map.remove(&abs_path);
+}
+
 #[tauri::command]
 fn update_access_settings(
     state: State<'_, DesktopState>,
@@ -2672,6 +3015,8 @@ pub fn run() {
             viewer_active: AtomicBool::new(false),
             viewer_mic_active: std::sync::Arc::new(AtomicBool::new(false)),
             viewer_mic_muted: std::sync::Arc::new(AtomicBool::new(false)),
+            active_downloads: Mutex::new(std::collections::HashMap::new()),
+            active_local_reads: Mutex::new(std::collections::HashMap::new()),
         })
         .setup(move |app| {
             // Only override config dir on Android (where ProjectDirs returns None).
@@ -2887,6 +3232,11 @@ pub fn run() {
             set_viewer_keyboard_grab,
             write_local_clipboard_text,
             save_clipboard_file_to_local,
+            write_download_chunk,
+            get_local_clipboard_paths,
+            expand_local_paths,
+            read_local_file_chunk,
+            close_local_file_reader,
             respond_incoming_request,
             disconnect_host_session,
             save_device,
