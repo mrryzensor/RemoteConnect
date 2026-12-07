@@ -122,6 +122,15 @@ export async function regeneratePin(): Promise<AppConfig> {
   return loadWebConfig();
 }
 
+export async function getPendingApproval(): Promise<{ session_id: string; viewer_name: string } | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    return await invoke<{ session_id: string; viewer_name: string } | null>("get_pending_approval");
+  } catch {
+    return null;
+  }
+}
+
 export async function respondIncomingRequest(
   sessionId: string,
   accepted: boolean,

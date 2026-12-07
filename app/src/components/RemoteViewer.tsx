@@ -833,6 +833,18 @@ export function RemoteViewer({
       __onAndroidImagePaste?: (fileName: string, mimeType: string, b64: string) => void;
       __onAndroidImeVisible?: (visible: boolean, imeDp?: number) => void;
     };
+    const closeAndroidKeyboardInternal = () => {
+      const el = mobileInputRef.current;
+      if (!el) return;
+      el.textContent = "";
+      lastSentMobileTextRef.current = "";
+      mobileComposingRef.current = false;
+      el.contentEditable = "false";
+      el.setAttribute("inputmode", "none");
+      el.tabIndex = -1;
+      el.blur();
+    };
+
     w.__onAndroidImeVisible = (visible: boolean, imeDp?: number) => {
       const open = Boolean(visible);
       const h = open ? Math.max(0, Math.round(Number(imeDp) || 0)) : 0;
@@ -841,6 +853,8 @@ export function RemoteViewer({
       if (open) {
         setShowSpecialKeys(false);
       } else {
+        // Disarm & blur the hidden mobile input so tapping the canvas NEVER re-opens the keyboard!
+        closeAndroidKeyboardInternal();
         // Re-clamp pan smoothly when keyboard closes
         const clamped = clampPan(zoomRef.current, panRef.current.x, panRef.current.y);
         panRef.current = clamped;
@@ -1363,6 +1377,11 @@ export function RemoteViewer({
     if (e.touches.length === 1) {
       if (touchMode === "touch") {
         const { x, y } = getTouchNorm(t, canvasRef.current);
+        virtualCursorRef.current = { x, y };
+        if (cursorElRef.current) {
+          cursorElRef.current.style.left = `${x * 100}%`;
+          cursorElRef.current.style.top = `${y * 100}%`;
+        }
         clientRef.current?.sendMouseMove(x, y);
         if (useLongPress) {
           ts.longPressTimer = window.setTimeout(() => {
@@ -1544,6 +1563,11 @@ export function RemoteViewer({
     }
 
     const { x, y } = getTouchNorm(t, canvasRef.current);
+    virtualCursorRef.current = { x, y };
+    if (cursorElRef.current) {
+      cursorElRef.current.style.left = `${x * 100}%`;
+      cursorElRef.current.style.top = `${y * 100}%`;
+    }
     scheduleMouseMove(x, y);
   };
 
@@ -1635,6 +1659,13 @@ export function RemoteViewer({
     const t = e.changedTouches[0];
     if (!t) return;
     const { x, y } = getTouchNorm(t, canvasRef.current);
+    virtualCursorRef.current = { x, y };
+    if (cursorElRef.current) {
+      cursorElRef.current.style.left = `${x * 100}%`;
+      cursorElRef.current.style.top = `${y * 100}%`;
+      cursorElRef.current.classList.add("clicking");
+      window.setTimeout(() => cursorElRef.current?.classList.remove("clicking"), 150);
+    }
     clientRef.current?.sendMouseButton("left", true, x, y);
     clientRef.current?.sendMouseButton("left", false, x, y);
   };
@@ -2361,6 +2392,28 @@ export function RemoteViewer({
     }, 450);
   };
 
+  const openAndroidKeyboard = () => {
+    const el = mobileInputRef.current;
+    if (!el) return;
+    setShowSpecialKeys(false);
+    el.contentEditable = "true";
+    el.setAttribute("inputmode", "text");
+    el.tabIndex = 0;
+    el.focus({ preventScroll: true });
+  };
+
+  const closeAndroidKeyboard = () => {
+    const el = mobileInputRef.current;
+    if (!el) return;
+    el.textContent = "";
+    lastSentMobileTextRef.current = "";
+    mobileComposingRef.current = false;
+    el.contentEditable = "false";
+    el.setAttribute("inputmode", "none");
+    el.tabIndex = -1;
+    el.blur();
+  };
+
   const isImmersive = isFullscreen || phoneWindowMode;
   const isAndroidMenuHidden = isTouchDevice && (isImmersive ? !toolbarRevealed : androidMenuMinimized);
 
@@ -2458,7 +2511,7 @@ export function RemoteViewer({
                   const next = !v;
                   if (next) {
                     setAndroidImeOpen(false);
-                    mobileInputRef.current?.blur();
+                    closeAndroidKeyboard();
                   }
                   return next;
                 });
@@ -2478,7 +2531,7 @@ export function RemoteViewer({
               onClick={(e) => {
                 e.stopPropagation();
                 setFabOpen(false);
-                mobileInputRef.current?.focus({ preventScroll: true });
+                openAndroidKeyboard();
               }}
             >
               <span className="android-fab-label">Teclado</span>
@@ -2720,10 +2773,7 @@ export function RemoteViewer({
               {permissions.allow_input && (
                 <button
                   className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setShowSpecialKeys(false);
-                    mobileInputRef.current?.focus({ preventScroll: true });
-                  }}
+                  onClick={openAndroidKeyboard}
                   title="Abrir teclado virtual"
                 >
                   <Keyboard size={14} />
@@ -2737,7 +2787,7 @@ export function RemoteViewer({
                     const next = !s;
                     if (next) {
                       setAndroidImeOpen(false);
-                      mobileInputRef.current?.blur();
+                      closeAndroidKeyboard();
                     }
                     return next;
                   });
@@ -3148,6 +3198,28 @@ export function RemoteViewer({
               onWheel={handleWheel}
               onContextMenu={(e) => e.preventDefault()}
             />
+            {isTouchDevice && status === "connected" && permissions.allow_input && (
+              <svg
+                ref={cursorElRef}
+                className="remote-preview-cursor"
+                viewBox="0 0 24 24"
+                width="22"
+                height="22"
+                aria-hidden="true"
+                style={{
+                  left: `${virtualCursorRef.current.x * 100}%`,
+                  top: `${virtualCursorRef.current.y * 100}%`,
+                }}
+              >
+                <path
+                  d="M3 2 L3 19 L8.2 14.4 L11.5 21.2 L14.1 19.9 L10.8 13.1 L17.5 13.1 Z"
+                  fill="#ffffff"
+                  stroke="#0f172a"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
           </div>
         </div>
 
@@ -3375,7 +3447,9 @@ export function RemoteViewer({
       {isTouchDevice && permissions.allow_input && (
         <div
           ref={mobileInputRef}
-          contentEditable
+          contentEditable={false}
+          inputMode="none"
+          tabIndex={-1}
           suppressContentEditableWarning
           className="mobile-kbd-input"
           autoCapitalize="none"
@@ -3388,10 +3462,8 @@ export function RemoteViewer({
             mobileComposingRef.current = false;
             syncMobileTextBuffer(e.currentTarget);
           }}
-          onBlur={(e) => {
-            e.currentTarget.textContent = "";
-            lastSentMobileTextRef.current = "";
-            mobileComposingRef.current = false;
+          onBlur={() => {
+            closeAndroidKeyboard();
           }}
           onKeyDown={handleMobileInputKeyDown}
           onPaste={handleMobilePaste}
@@ -3405,10 +3477,7 @@ export function RemoteViewer({
           <div className="special-keys-row">
             <button
               className="skey-btn accent"
-              onClick={() => {
-                setShowSpecialKeys(false);
-                mobileInputRef.current?.focus({ preventScroll: true });
-              }}
+              onClick={openAndroidKeyboard}
             >
               ⌨ Teclado
             </button>

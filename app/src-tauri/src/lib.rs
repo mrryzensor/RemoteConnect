@@ -550,12 +550,19 @@ struct ExpandedLocalBatch {
     total_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingApprovalInfo {
+    session_id: String,
+    viewer_name: String,
+}
+
 struct DesktopState {
     config: Mutex<AppConfig>,
     agent: Mutex<Option<AgentHandle>>,
     ipc_cmd_tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
     agent_status: Mutex<String>,
     active_sessions: Mutex<Vec<ActiveHostSessionInfo>>,
+    pending_approval: Mutex<Option<PendingApprovalInfo>>,
     voice_active: AtomicBool,
     viewer_active: AtomicBool,
     viewer_mic_active: std::sync::Arc<AtomicBool>,
@@ -860,9 +867,13 @@ fn fit_main_window_to_screen(win: &tauri::WebviewWindow) {
 fn reveal_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         fit_main_window_to_screen(&win);
-        let _ = win.show();
         let _ = win.unminimize();
+        let _ = win.show();
+        // Pulse always-on-top so Windows reliably brings an already-open background window
+        // to the foreground even when another app currently owns focus.
+        let _ = win.set_always_on_top(true);
         let _ = win.set_focus();
+        let _ = win.set_always_on_top(false);
     }
 }
 
@@ -949,9 +960,18 @@ fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
             AgentEvent::Disconnected { .. } => {
                 *st.agent_status.lock().unwrap() = "offline".into();
             }
-            AgentEvent::IncomingRequest { .. } => {
+            AgentEvent::IncomingRequest {
+                session_id,
+                viewer_name,
+            } => {
+                *st.pending_approval.lock().unwrap() = Some(PendingApprovalInfo {
+                    session_id: session_id.clone(),
+                    viewer_name: viewer_name.clone(),
+                });
                 reveal_main_window(app_handle);
                 if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.set_always_on_top(true);
+                    let _ = win.set_focus();
                     let _ = win.request_user_attention(Some(tauri::UserAttentionType::Critical));
                 }
             }
@@ -959,6 +979,15 @@ fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
                 session_id,
                 viewer_name,
             } => {
+                {
+                    let mut pa = st.pending_approval.lock().unwrap();
+                    if pa.as_ref().map(|p| p.session_id == *session_id || p.viewer_name == *viewer_name).unwrap_or(false) {
+                        *pa = None;
+                    }
+                }
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.set_always_on_top(false);
+                }
                 {
                     let mut list = st.active_sessions.lock().unwrap();
                     list.retain(|s| s.session_id != *session_id);
@@ -1004,6 +1033,15 @@ fn process_desktop_agent_event(app_handle: &AppHandle, ev: AgentEvent) {
                 }
             }
             AgentEvent::SessionEnded { session_id, .. } => {
+                {
+                    let mut pa = st.pending_approval.lock().unwrap();
+                    if pa.as_ref().map(|p| p.session_id == *session_id).unwrap_or(false) {
+                        *pa = None;
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.set_always_on_top(false);
+                        }
+                    }
+                }
                 let remaining = {
                     let mut list = st.active_sessions.lock().unwrap();
                     list.retain(|s| s.session_id != *session_id);
@@ -2609,12 +2647,29 @@ fn regenerate_pin(state: State<'_, DesktopState>) -> AppConfig {
 }
 
 #[tauri::command]
+fn get_pending_approval(state: State<'_, DesktopState>) -> Option<PendingApprovalInfo> {
+    state.pending_approval.lock().unwrap().clone()
+}
+
+#[tauri::command]
 fn respond_incoming_request(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     session_id: String,
     accepted: bool,
     permissions: SessionPermissions,
 ) {
+    {
+        let mut pa = state.pending_approval.lock().unwrap();
+        if pa.as_ref().map(|p| p.session_id == session_id).unwrap_or(false) {
+            *pa = None;
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_always_on_top(false);
+    }
+    let _ = &app;
     if let Some(handle) = state.agent.lock().unwrap().as_ref() {
         handle.respond_approval(session_id, accepted, permissions);
     } else {
@@ -2984,15 +3039,23 @@ pub fn run() {
             let _ = autostart::set_enabled(true);
         }
 
-        // Automatically install the Windows LocalSystem service once on first interactive launch
-        // so Lock Screen / PIN / UAC control works out-of-the-box without manual setup.
+        // Automatically install/start the Windows LocalSystem service on interactive launch
+        // whenever it is not yet running, so Lock Screen / PIN / UAC control works out-of-the-box.
         #[cfg(target_os = "windows")]
-        if !bg && !initial_cfg.service_initialized && !win_service::is_service_running() {
-            initial_cfg.service_initialized = true;
-            initial_cfg.save();
+        if !bg && !win_service::is_service_running() {
+            if !initial_cfg.service_initialized {
+                initial_cfg.service_initialized = true;
+                initial_cfg.save();
+            }
             if let Some(cfg_dir) = AppConfig::config_path().parent() {
-                let _ = win_service::install_service_elevated(cfg_dir);
-                std::thread::sleep(std::time::Duration::from_millis(1800));
+                if win_service::install_service_elevated(cfg_dir).is_ok() {
+                    for _ in 0..18 {
+                        if win_service::is_service_running() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                }
             }
         }
 
@@ -3023,6 +3086,7 @@ pub fn run() {
             ipc_cmd_tx: Mutex::new(None),
             agent_status: Mutex::new("offline".into()),
             active_sessions: Mutex::new(vec![]),
+            pending_approval: Mutex::new(None),
             voice_active: AtomicBool::new(false),
             viewer_active: AtomicBool::new(false),
             viewer_mic_active: std::sync::Arc::new(AtomicBool::new(false)),
@@ -3250,6 +3314,7 @@ pub fn run() {
             expand_local_paths,
             read_local_file_chunk,
             close_local_file_reader,
+            get_pending_approval,
             respond_incoming_request,
             disconnect_host_session,
             save_device,

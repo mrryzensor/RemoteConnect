@@ -44,6 +44,7 @@ import {
   getAppVersion,
   getAutostart,
   getConfig,
+  getPendingApproval,
   installWindowsUpdate,
   isTauriEnv,
   onAgentEvent,
@@ -292,8 +293,23 @@ function MainApp() {
         setAutostartEnabled(auto);
         const ver = await getAppVersion().catch(() => "0.1.15");
         setAppVersion(ver);
+        const pending = await getPendingApproval().catch(() => null);
+        if (pending) {
+          setPendingApproval(pending);
+        }
       }
     })();
+
+    const syncPendingOnFocus = () => {
+      if (!isTauriEnv()) return;
+      void getPendingApproval().then((pending) => {
+        if (pending) {
+          setPendingApproval(pending);
+        }
+      });
+    };
+    window.addEventListener("focus", syncPendingOnFocus);
+    document.addEventListener("visibilitychange", syncPendingOnFocus);
 
     let unlisten: (() => void) | undefined;
     let unlistenCfg: (() => void) | undefined;
@@ -379,6 +395,8 @@ function MainApp() {
     return () => {
       unlisten?.();
       unlistenCfg?.();
+      window.removeEventListener("focus", syncPendingOnFocus);
+      document.removeEventListener("visibilitychange", syncPendingOnFocus);
     };
   }, []);
 
