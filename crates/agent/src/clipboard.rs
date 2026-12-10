@@ -124,3 +124,94 @@ pub fn set_clipboard_files(paths: &[String]) -> bool {
 pub fn set_clipboard_files(_paths: &[String]) -> bool {
     false
 }
+
+/// Returns the OS clipboard sequence number (increments on every copy event).
+/// Returns 0 on non-Windows platforms.
+#[cfg(target_os = "windows")]
+pub fn get_clipboard_seq_num() -> u32 {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    clipboard_win::raw::seq_num().map(|n| n.get()).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_clipboard_seq_num() -> u32 {
+    0
+}
+
+/// Same as `get_clipboard_seq_num` for normal desktop GUI threads (skips `SetThreadDesktop`).
+#[cfg(target_os = "windows")]
+pub fn get_local_desktop_clipboard_seq() -> u32 {
+    clipboard_win::raw::seq_num().map(|n| n.get()).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_local_desktop_clipboard_seq() -> u32 {
+    0
+}
+
+const MAX_CLIPBOARD_BMP_BYTES: usize = 18 * 1024 * 1024;
+
+/// Read a native Windows bitmap image (`CF_BITMAP` / `.bmp` bytes) from the input desktop clipboard.
+#[cfg(target_os = "windows")]
+pub fn get_clipboard_bitmap() -> Option<Vec<u8>> {
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    use clipboard_win::{formats, get_clipboard};
+    let bytes: Vec<u8> = get_clipboard(formats::Bitmap).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_BMP_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_clipboard_bitmap() -> Option<Vec<u8>> {
+    None
+}
+
+/// Same as `get_clipboard_bitmap` for normal desktop GUI threads (skips `SetThreadDesktop`).
+#[cfg(target_os = "windows")]
+pub fn get_local_desktop_clipboard_bitmap() -> Option<Vec<u8>> {
+    use clipboard_win::{formats, get_clipboard};
+    let bytes: Vec<u8> = get_clipboard(formats::Bitmap).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_BMP_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_local_desktop_clipboard_bitmap() -> Option<Vec<u8>> {
+    None
+}
+
+/// Place a native Windows bitmap image (`CF_BITMAP` / `.bmp` bytes) onto the input desktop clipboard
+/// so Ctrl+V pastes directly into Paint, Word, WhatsApp, Discord, Chrome, Outlook, etc.!
+#[cfg(target_os = "windows")]
+pub fn set_clipboard_bitmap(bmp_bytes: &[u8]) -> bool {
+    if bmp_bytes.is_empty() || bmp_bytes.len() > MAX_CLIPBOARD_BMP_BYTES {
+        return false;
+    }
+    let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    use clipboard_win::{formats, set_clipboard};
+    set_clipboard(formats::Bitmap, bmp_bytes).is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_clipboard_bitmap(_bmp_bytes: &[u8]) -> bool {
+    false
+}
+
+/// Same as `set_clipboard_bitmap` for normal desktop GUI threads (skips `SetThreadDesktop`).
+#[cfg(target_os = "windows")]
+pub fn set_local_desktop_clipboard_bitmap(bmp_bytes: &[u8]) -> bool {
+    if bmp_bytes.is_empty() || bmp_bytes.len() > MAX_CLIPBOARD_BMP_BYTES {
+        return false;
+    }
+    use clipboard_win::{formats, set_clipboard};
+    set_clipboard(formats::Bitmap, bmp_bytes).is_ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_local_desktop_clipboard_bitmap(_bmp_bytes: &[u8]) -> bool {
+    false
+}

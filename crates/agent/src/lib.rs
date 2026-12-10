@@ -35,7 +35,8 @@ use crate::capture::{
     get_display_bounds, list_displays, CaptureOutcome, DisplayBounds, H264ScreenCapturer,
 };
 use crate::clipboard::{
-    get_clipboard_files, get_clipboard_text, set_clipboard_files, set_clipboard_text,
+    get_clipboard_bitmap, get_clipboard_files, get_clipboard_seq_num, get_clipboard_text,
+    set_clipboard_bitmap, set_clipboard_files, set_clipboard_text,
 };
 use crate::files::{
     clipboard_staging_dir, list_directory, sanitize_relative_path, stream_download_path_blocking,
@@ -379,6 +380,7 @@ struct RunningSession {
     upload_mgr: Arc<Mutex<UploadManager>>,
     last_clipboard_text: Arc<Mutex<String>>,
     last_clipboard_files: Arc<Mutex<Vec<String>>>,
+    last_clipboard_seq: Arc<AtomicU32>,
     stop_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -1047,6 +1049,7 @@ fn start_session(
         .map(|f| f.path)
         .collect();
     let last_clipboard_files = Arc::new(Mutex::new(initial_files));
+    let last_clipboard_seq = Arc::new(AtomicU32::new(get_clipboard_seq_num()));
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
 
     // 1. Spawn remote audio capture & streaming task if permitted (strictly P2P — zero server relay)
@@ -1197,6 +1200,7 @@ fn start_session(
         let p2p_cb = p2p.clone();
         let last_cb_text = last_clipboard_text.clone();
         let last_cb_files = last_clipboard_files.clone();
+        let last_cb_seq = last_clipboard_seq.clone();
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(450));
@@ -1208,23 +1212,46 @@ fn start_session(
                             break;
                         }
                         let allow_files = permissions.allow_file_transfer;
+                        let prev_seq = last_cb_seq.load(Ordering::Acquire);
                         let poll_res = tokio::task::spawn_blocking(move || {
+                            let cur_seq = get_clipboard_seq_num();
+                            if cur_seq != 0 && cur_seq == prev_seq {
+                                return (cur_seq, false, Vec::new(), None, None);
+                            }
                             let files = if allow_files {
                                 get_clipboard_files()
                             } else {
                                 Vec::new()
                             };
-                            let text = get_clipboard_text();
-                            (files, text)
+                            let text = if files.is_empty() {
+                                get_clipboard_text()
+                            } else {
+                                None
+                            };
+                            let bmp = if allow_files
+                                && files.is_empty()
+                                && text.as_deref().map(|t| t.is_empty()).unwrap_or(true)
+                            {
+                                get_clipboard_bitmap()
+                            } else {
+                                None
+                            };
+                            (cur_seq, true, files, text, bmp)
                         })
                         .await;
-                        let Ok((files, text_opt)) = poll_res else {
+                        let Ok((cur_seq, changed, files, text_opt, bmp_opt)) = poll_res else {
                             continue;
                         };
+                        if !changed {
+                            continue;
+                        }
+                        if cur_seq != 0 {
+                            last_cb_seq.store(cur_seq, Ordering::Release);
+                        }
                         if allow_files && !files.is_empty() {
                             let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
                             let mut guard = last_cb_files.lock().unwrap();
-                            if *guard != paths {
+                            if cur_seq != 0 || *guard != paths {
                                 *guard = paths;
                                 drop(guard);
                                 let msg = SessionMessage::ClipboardFilesAvailable { files };
@@ -1232,15 +1259,36 @@ fn start_session(
                                     send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
                                 }
                             }
-                        }
-                        if let Some(current) = text_opt {
-                            let mut guard = last_cb_text.lock().unwrap();
-                            if !current.is_empty() && *guard != current {
-                                *guard = current.clone();
-                                drop(guard);
-                                let msg = SessionMessage::ClipboardSync { text: current };
-                                if !p2p_cb.send_control_if_ready(&msg) {
-                                    send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
+                        } else if let Some(current) = text_opt {
+                            if !current.is_empty() {
+                                let mut guard = last_cb_text.lock().unwrap();
+                                if cur_seq != 0 || *guard != current {
+                                    *guard = current.clone();
+                                    drop(guard);
+                                    let msg = SessionMessage::ClipboardSync { text: current };
+                                    if !p2p_cb.send_control_if_ready(&msg) {
+                                        send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
+                                    }
+                                }
+                            }
+                        } else if allow_files {
+                            if let Some(bmp_bytes) = bmp_opt {
+                                let staging = clipboard_staging_dir();
+                                let _ = std::fs::create_dir_all(&staging);
+                                let img_path = staging.join("remote-clipboard-image.bmp");
+                                if std::fs::write(&img_path, &bmp_bytes).is_ok() {
+                                    let file_info = remoteconnect_protocol::ClipboardFileInfo {
+                                        name: "remote-clipboard-image.bmp".into(),
+                                        path: img_path.to_string_lossy().to_string(),
+                                        size: bmp_bytes.len() as u64,
+                                        is_dir: false,
+                                    };
+                                    let msg = SessionMessage::ClipboardFilesAvailable {
+                                        files: vec![file_info],
+                                    };
+                                    if !p2p_cb.send_control_if_ready(&msg) {
+                                        send_encrypted_session_msg(&out_tx, &sid, &e2e, &msg);
+                                    }
                                 }
                             }
                         }
@@ -1261,6 +1309,7 @@ fn start_session(
             upload_mgr: Arc::new(Mutex::new(UploadManager::default())),
             last_clipboard_text,
             last_clipboard_files,
+            last_clipboard_seq,
             stop_tx: Some(stop_tx),
         },
     );
@@ -1435,6 +1484,10 @@ fn handle_session_message(
                 *guard = text.clone();
             }
             set_clipboard_text(&text);
+            let seq = get_clipboard_seq_num();
+            if seq != 0 {
+                sess.last_clipboard_seq.store(seq, Ordering::Release);
+            }
         }
 
         SessionMessage::FileListRequest { path } => {
@@ -1580,10 +1633,28 @@ fn handle_session_message(
                     } else {
                         vec![path.to_string_lossy().to_string()]
                     };
-                    if let Ok(mut guard) = sess.last_clipboard_files.lock() {
-                        *guard = clip_paths.clone();
+                    let is_bitmap_image = !is_folder_batch
+                        && path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.eq_ignore_ascii_case("remoteconnect-clip-img.bmp"))
+                            .unwrap_or(false);
+                    let placed = if is_bitmap_image {
+                        if let Ok(bmp_bytes) = std::fs::read(&path) {
+                            set_clipboard_bitmap(&bmp_bytes)
+                        } else {
+                            set_clipboard_files(&clip_paths)
+                        }
+                    } else {
+                        if let Ok(mut guard) = sess.last_clipboard_files.lock() {
+                            *guard = clip_paths.clone();
+                        }
+                        set_clipboard_files(&clip_paths)
+                    };
+                    let seq = get_clipboard_seq_num();
+                    if seq != 0 {
+                        sess.last_clipboard_seq.store(seq, Ordering::Release);
                     }
-                    let placed = set_clipboard_files(&clip_paths);
                     if placed && paste_after_receive && sess.permissions.allow_input {
                         let _ = input_tx.send(InputAction::TriggerPaste);
                     }

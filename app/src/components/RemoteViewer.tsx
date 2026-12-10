@@ -40,9 +40,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   expandLocalPaths,
   getLocalClipboardPaths,
+  getLocalClipboardSeq,
   isTauriEnv,
   onViewerMicPcm,
   onViewerSystemKey,
+  readLocalClipboardBitmap,
   readLocalClipboardText,
   saveClipboardFileToLocal,
   saveRecordingFile,
@@ -277,6 +279,7 @@ export function RemoteViewer({
   const statusRef = useRef(status);
   statusRef.current = status;
   const pasteHandledAtRef = useRef<number>(0);
+  const lastSyncedLocalSeqRef = useRef<number>(0);
   const unicodeKeysRef = useRef<Set<string>>(new Set());
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
   const [retryPin, setRetryPin] = useState(pin || "");
@@ -541,8 +544,10 @@ export function RemoteViewer({
           }
         };
         if (isTauriEnv()) {
-          void writeLocalClipboardText(text).then((ok) => {
+          void writeLocalClipboardText(text).then(async (ok) => {
             if (!ok) writeBrowserFallback();
+            const seq = await getLocalClipboardSeq();
+            if (seq > 0) lastSyncedLocalSeqRef.current = seq;
           });
         } else {
           writeBrowserFallback();
@@ -551,9 +556,8 @@ export function RemoteViewer({
       },
       onClipboardFiles: (files) => {
         setRemoteCopiedFiles(files);
-        // Auto-sync small copied remote files (<= 25 MB total, excluding folders) straight onto the
-        // local Desktop clipboard so the user can immediately press Ctrl+V on their viewer PC.
-        // Folders and large files (>25 MB) stay in the floating bar for one-click streaming download.
+        // Auto-sync small copied remote files & bitmap images (<= 25 MB total, excluding folders)
+        // straight onto the local Desktop clipboard so Ctrl+V works bidirectionally!
         const hasDir = files.some((f) => f.is_dir);
         const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
         if (
@@ -564,10 +568,14 @@ export function RemoteViewer({
           totalBytes <= 25 * 1024 * 1024
         ) {
           files.forEach((f) => client.requestFileDownload(f.path));
+          const isRemoteImg =
+            files.length === 1 && files[0].name === "remote-clipboard-image.bmp";
           flashToast(
-            files.length === 1
-              ? `Sincronizando archivo copiado (${files[0].name})...`
-              : `Sincronizando ${files.length} archivos copiados...`
+            isRemoteImg
+              ? "Sincronizando imagen copiada del equipo remoto..."
+              : files.length === 1
+                ? `Sincronizando archivo copiado (${files[0].name})...`
+                : `Sincronizando ${files.length} archivos copiados...`
           );
         }
       },
@@ -578,7 +586,16 @@ export function RemoteViewer({
         setFileError(data.error);
       },
       onFileSavedToLocal: (savedPath, label) => {
-        flashToast(`Listo para pegar (Ctrl+V): ${label} • Guardado en: ${savedPath}`);
+        if (isTauriEnv()) {
+          void getLocalClipboardSeq().then((seq) => {
+            if (seq > 0) lastSyncedLocalSeqRef.current = seq;
+          });
+        }
+        if (label === "remote-clipboard-image.bmp") {
+          flashToast("Imagen copiada del equipo remoto lista (Ctrl+V)");
+        } else {
+          flashToast(`Listo para pegar (Ctrl+V): ${label} • Guardado en: ${savedPath}`);
+        }
       },
       onTransferProgress: (progress) => {
         setTransferProgress(progress);
@@ -1186,12 +1203,12 @@ export function RemoteViewer({
   };
 
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
-  const pendingMoveTimerRef = useRef<number | null>(null);
+  const pendingMoveRafRef = useRef<number | null>(null);
 
   const cancelPendingMove = () => {
-    if (pendingMoveTimerRef.current !== null) {
-      window.clearTimeout(pendingMoveTimerRef.current);
-      pendingMoveTimerRef.current = null;
+    if (pendingMoveRafRef.current !== null) {
+      window.cancelAnimationFrame(pendingMoveRafRef.current);
+      pendingMoveRafRef.current = null;
     }
     pendingMoveRef.current = null;
   };
@@ -1199,8 +1216,9 @@ export function RemoteViewer({
   const scheduleMouseMove = (x: number, y: number) => {
     const client = clientRef.current;
     if (!client) return;
-    // 4ms (~250Hz) over dedicated unordered/unreliable UDP binary channel; 6ms fallback on reliable control.
-    const minInterval = client.isFastInputReady() ? 4 : 6;
+    // 2ms (~500Hz) over dedicated unordered/unreliable UDP binary channel; 5ms fallback on reliable control.
+    // Uses requestAnimationFrame for trailing-edge flush (zero setTimeout 4-15ms Windows timer jitter!).
+    const minInterval = client.isFastInputReady() ? 2 : 5;
     const now = performance.now();
     const elapsed = now - lastMoveSentRef.current;
     if (elapsed >= minInterval) {
@@ -1208,26 +1226,26 @@ export function RemoteViewer({
       lastMoveSentRef.current = now;
       client.sendMouseMove(x, y);
     } else {
-      // Trailing-edge coalescing: guarantee the exact final resting pixel is always sent
       pendingMoveRef.current = { x, y };
-      if (pendingMoveTimerRef.current === null) {
-        pendingMoveTimerRef.current = window.setTimeout(() => {
-          pendingMoveTimerRef.current = null;
+      if (pendingMoveRafRef.current === null) {
+        pendingMoveRafRef.current = window.requestAnimationFrame(() => {
+          pendingMoveRafRef.current = null;
           const pos = pendingMoveRef.current;
           if (pos) {
             pendingMoveRef.current = null;
             lastMoveSentRef.current = performance.now();
             clientRef.current?.sendMouseMove(pos.x, pos.y);
           }
-        }, Math.max(1, minInterval - elapsed));
+        });
       }
     }
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== "mouse" && e.pointerType !== "pen") return;
     if (!permissions.allow_input) return;
     if (isTouchDevice && touchMode === "cursor") return;
-    if (performance.now() - lastTouchTimeRef.current < 1000) return; // ignore synthetic mouse after touch
+    if (performance.now() - lastTouchTimeRef.current < 1000) return;
     const { x, y } = getNormalizedCoords(e);
     scheduleMouseMove(x, y);
   };
@@ -1794,11 +1812,28 @@ export function RemoteViewer({
 
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
       // On Tauri desktop, intercept Ctrl+V BEFORE WebView2 opens the Windows clipboard,
-      // preventing OpenClipboard lock collisions and fake 0-byte folder stubs from Chromium!
+      // implementing true bidirectional "last-copied wins" for files, images, and text!
       if (isTauriEnv() && !isTouchDevice && permissions.allow_clipboard) {
         e.preventDefault();
         pasteHandledAtRef.current = performance.now();
         void (async () => {
+          const curSeq = await getLocalClipboardSeq();
+          // If the local clipboard has NOT changed since the remote PC last synced its clipboard
+          // to us, DO NOT overwrite the remote clipboard — just forward Ctrl+V so the remote PC
+          // pastes whatever was copied most recently on the remote PC!
+          if (curSeq > 0 && curSeq === lastSyncedLocalSeqRef.current) {
+            if (permissionsRef.current.allow_input) {
+              clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
+              clientRef.current?.sendKeyEvent("KeyV", "v", true);
+              clientRef.current?.sendKeyEvent("KeyV", "v", false);
+              clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+            }
+            return;
+          }
+          if (curSeq > 0) {
+            lastSyncedLocalSeqRef.current = curSeq;
+          }
+
           if (permissionsRef.current.allow_file_transfer) {
             const localPaths = await getLocalClipboardPaths();
             if (localPaths.length > 0) {
@@ -1827,9 +1862,29 @@ export function RemoteViewer({
                 return;
               }
             }
+
+            // Native Win32 bitmap read (Win+Shift+S, PrintScreen, Copy Image) -> lands as CF_BITMAP on remote PC!
+            const bmpB64 = await readLocalClipboardBitmap();
+            if (bmpB64) {
+              try {
+                const bytes = base64ToBytes(bmpB64);
+                const ab = bytes.buffer.slice(
+                  bytes.byteOffset,
+                  bytes.byteOffset + bytes.byteLength
+                ) as ArrayBuffer;
+                const file = new File([ab], "remoteconnect-clip-img.bmp", {
+                  type: "image/bmp",
+                });
+                flashToast(`Pegando imagen en la PC remota (${formatBytes(file.size)})...`);
+                await clientRef.current?.pasteFileToHost(file, true);
+                return;
+              } catch {
+                // fall through to Web Clipboard API / text
+              }
+            }
           }
 
-          // No Explorer files/folders -> check for copied bitmap/screenshot image (Win+Shift+S, Copy Image)
+          // Web Clipboard API image fallback (macOS/Linux or non-BMP clipboard)
           if (permissionsRef.current.allow_file_transfer && navigator.clipboard?.read) {
             try {
               const items = await navigator.clipboard.read();
@@ -2389,10 +2444,28 @@ export function RemoteViewer({
   const sendLocalClipboard = async () => {
     if (!permissions.allow_clipboard) return;
     try {
-      const text = await navigator.clipboard.readText();
+      if (isTauriEnv() && permissions.allow_file_transfer) {
+        const bmpB64 = await readLocalClipboardBitmap();
+        if (bmpB64) {
+          const bytes = base64ToBytes(bmpB64);
+          const ab = bytes.buffer.slice(
+            bytes.byteOffset,
+            bytes.byteOffset + bytes.byteLength
+          ) as ArrayBuffer;
+          const file = new File([ab], "remoteconnect-clip-img.bmp", { type: "image/bmp" });
+          flashToast("Enviando imagen del portapapeles al equipo remoto...");
+          await clientRef.current?.pasteFileToHost(file, false);
+          return;
+        }
+      }
+      const text = isTauriEnv()
+        ? (await readLocalClipboardText()) || ""
+        : await navigator.clipboard.readText();
       if (text) {
         clientRef.current?.sendClipboard(text);
-        flashToast("Portapapeles enviado al equipo remoto");
+        flashToast("Texto del portapapeles enviado al equipo remoto");
+      } else {
+        flashToast("No hay texto ni imagen en tu portapapeles local");
       }
     } catch {
       // ignore
@@ -3255,7 +3328,7 @@ export function RemoteViewer({
               className="viewer-canvas"
               style={{ touchAction: "none" }}
               onMouseEnter={refreshCanvasRect}
-              onMouseMove={handleMouseMove}
+              onPointerMove={handlePointerMove}
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}
               onWheel={handleWheel}

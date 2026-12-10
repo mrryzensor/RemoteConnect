@@ -316,9 +316,17 @@ pub fn send_windows_sas() -> (bool, String) {
                 return (false, "No se encontró SendSAS en sas.dll".to_string());
             };
             let send_sas: extern "system" fn(i32) = std::mem::transmute(proc_addr);
-            // FALSE (0) = called from LocalSystem service (RemoteConnectSvc)
-            send_sas(0);
-            info!("Sent Windows SAS (Ctrl+Alt+Del) via sas.dll!SendSAS(FALSE)");
+            // Microsoft SendSAS(BOOL AsUser):
+            // - FALSE (0) ONLY works from a Session 0 service (`--service`).
+            // - TRUE  (1) is REQUIRED from interactive Session >= 1 processes (`--headless-agent`
+            //   spawned by RemoteConnectSvc via CreateProcessAsUserW, or elevated GUI).
+            let is_session0_service = std::env::args().any(|a| a == "--service");
+            let as_user: i32 = if is_session0_service { 0 } else { 1 };
+            send_sas(as_user);
+            info!(
+                as_user = as_user,
+                "Sent Windows SAS (Ctrl+Alt+Del) via sas.dll!SendSAS"
+            );
             (true, "Ctrl+Alt+Supr (SAS) enviado.".to_string())
         }
     }

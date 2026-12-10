@@ -891,6 +891,11 @@ async fn run_viewer_session(
                                 });
                                 if let Ok(input_dc) = pc.create_data_channel("input", input_init).await {
                                     *input_dc_slot.lock().await = Some(input_dc.clone());
+                                    let ready_open = input_dc_ready.clone();
+                                    input_dc.on_open(Box::new(move || {
+                                        ready_open.store(true, Ordering::Release);
+                                        Box::pin(async {})
+                                    }));
                                     let ready_flag = input_dc_ready.clone();
                                     input_dc.on_message(Box::new(move |msg: DataChannelMessage| {
                                         if !msg.is_string

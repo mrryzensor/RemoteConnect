@@ -498,6 +498,24 @@ export async function writeDownloadChunk(params: {
   });
 }
 
+export async function getLocalClipboardSeq(): Promise<number> {
+  if (!isTauriEnv()) return 0;
+  try {
+    return await invoke<number>("get_local_clipboard_seq");
+  } catch {
+    return 0;
+  }
+}
+
+export async function readLocalClipboardBitmap(): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    return await invoke<string | null>("read_local_clipboard_bitmap");
+  } catch {
+    return null;
+  }
+}
+
 export async function getLocalClipboardPaths(): Promise<string[]> {
   if (!isTauriEnv()) return [];
   try {

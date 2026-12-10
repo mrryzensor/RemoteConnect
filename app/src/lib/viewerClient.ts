@@ -971,6 +971,11 @@ export class RemoteViewerClient {
       });
       inputDc.binaryType = "arraybuffer";
       this.rtcInputDc = inputDc;
+      inputDc.onopen = () => {
+        if (this.rtcInputDc === inputDc) {
+          this.p2pInputReady = true;
+        }
+      };
       inputDc.onclose = () => {
         if (this.rtcInputDc === inputDc) {
           this.p2pInputReady = false;
@@ -1975,6 +1980,8 @@ export class RemoteViewerClient {
       this.rtcInputDc &&
       this.rtcInputDc.readyState === "open"
     ) {
+      // Drop transient mouse move if unreliable channel already has buffered data (never queue lag!)
+      if (this.rtcInputDc.bufferedAmount > 2048) return;
       try {
         this.mouseMoveView.setUint8(0, INPUT_PKT_MOUSE_MOVE);
         this.mouseMoveView.setFloat32(1, x, false);

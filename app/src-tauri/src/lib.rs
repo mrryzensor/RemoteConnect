@@ -2405,13 +2405,46 @@ fn write_download_chunk(
             let path_str = clip_target.to_string_lossy().to_string();
             #[cfg(not(target_os = "android"))]
             if copy_to_clipboard {
-                let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+                if safe_rel == "remote-clipboard-image.bmp" {
+                    if let Ok(bmp_bytes) = fs::read(&clip_target) {
+                        let _ = remoteconnect_agent::clipboard::set_local_desktop_clipboard_bitmap(
+                            &bmp_bytes,
+                        );
+                    }
+                } else {
+                    let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+                }
             }
             return Ok(Some(path_str));
         }
     }
 
     Ok(None)
+}
+
+#[tauri::command]
+fn get_local_clipboard_seq() -> u32 {
+    #[cfg(not(target_os = "android"))]
+    {
+        remoteconnect_agent::clipboard::get_local_desktop_clipboard_seq()
+    }
+    #[cfg(target_os = "android")]
+    {
+        0
+    }
+}
+
+#[tauri::command]
+fn read_local_clipboard_bitmap() -> Option<String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let bytes = remoteconnect_agent::clipboard::get_local_desktop_clipboard_bitmap()?;
+        Some(B64.encode(bytes))
+    }
+    #[cfg(target_os = "android")]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -3343,6 +3376,8 @@ pub fn run() {
             read_local_clipboard_text,
             save_clipboard_file_to_local,
             write_download_chunk,
+            get_local_clipboard_seq,
+            read_local_clipboard_bitmap,
             get_local_clipboard_paths,
             expand_local_paths,
             read_local_file_chunk,
