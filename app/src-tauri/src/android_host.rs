@@ -29,6 +29,7 @@ use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -271,9 +272,6 @@ fn build_android_rtc_config(
         urls: vec![
             "stun:stun.cloudflare.com:3478".to_string(),
             "stun:stun.l.google.com:19302".to_string(),
-            "stun:stun1.l.google.com:19302".to_string(),
-            "stun:stun2.l.google.com:19302".to_string(),
-            "stun:stun3.l.google.com:19302".to_string(),
         ],
         ..Default::default()
     }];
@@ -509,6 +507,8 @@ impl AndroidP2p {
         }
 
         let mut se = SettingEngine::default();
+        // Force IPv4 UDP so dual-stack IPv6 routers never stall same-Wi-Fi LAN ICE pairing.
+        se.set_network_types(vec![NetworkType::Udp4]);
         // QueryOnly resolves `.local` LAN mDNS candidates while keeping real LAN & VPN IPs unmasked.
         se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
         se.set_ice_timeouts(

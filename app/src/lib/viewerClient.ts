@@ -121,7 +121,13 @@ export class RemoteViewerClient {
   private p2pMediaOpenMs = 0;
   private firstFrameWatchdogTimer: number | null = null;
   private p2pNegotiationTimer: number | null = null;
+  private p2pDiagTimer: number | null = null;
   private p2pRetryCount = 0;
+  private diagLocalHost = 0;
+  private diagLocalSrflx = 0;
+  private diagRemoteHost = 0;
+  private diagRemoteSrflx = 0;
+  private diagLanIps: string[] = [];
 
   // Ordered signaling queue for WebRTC handshake messages
   private sendQueue: Promise<void> = Promise.resolve();
@@ -434,6 +440,10 @@ export class RemoteViewerClient {
       window.clearTimeout(this.p2pNegotiationTimer);
       this.p2pNegotiationTimer = null;
     }
+    if (this.p2pDiagTimer !== null) {
+      window.clearInterval(this.p2pDiagTimer);
+      this.p2pDiagTimer = null;
+    }
     this.p2pRetryCount = 0;
     this.lastH264InputMs = 0;
     this.lastDecodedOutputMs = 0;
@@ -590,6 +600,15 @@ export class RemoteViewerClient {
       window.clearTimeout(this.p2pNegotiationTimer);
       this.p2pNegotiationTimer = null;
     }
+    if (this.p2pDiagTimer !== null) {
+      window.clearInterval(this.p2pDiagTimer);
+      this.p2pDiagTimer = null;
+    }
+    this.diagLocalHost = 0;
+    this.diagLocalSrflx = 0;
+    this.diagRemoteHost = 0;
+    this.diagRemoteSrflx = 0;
+    this.diagLanIps = [];
     const wasP2p = this.p2pMediaReady || this.p2pControlReady;
     this.p2pControlReady = false;
     this.p2pMediaReady = false;
@@ -640,9 +659,6 @@ export class RemoteViewerClient {
         urls: [
           "stun:stun.cloudflare.com:3478",
           "stun:stun.l.google.com:19302",
-          "stun:stun1.l.google.com:19302",
-          "stun:stun2.l.google.com:19302",
-          "stun:stun3.l.google.com:19302",
         ],
       },
     ];
@@ -709,7 +725,6 @@ export class RemoteViewerClient {
       hasTurn,
       config: {
         iceServers,
-        iceCandidatePoolSize: 2,
         iceTransportPolicy: forceRelay ? "relay" : "all",
       },
     };
@@ -722,6 +737,7 @@ export class RemoteViewerClient {
     try {
       const localLanIpv4s = await getLocalIpv4s();
       if (this.manualDisconnect || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      this.diagLanIps = localLanIpv4s;
       const { config, hasTurn } = this.buildRtcConfiguration();
       const pc = new RTCPeerConnection(config);
       this.rtcPc = pc;
@@ -743,6 +759,8 @@ export class RemoteViewerClient {
       ) => {
         if (!candidate || sentCandidates.has(candidate)) return;
         sentCandidates.add(candidate);
+        if (candidate.includes(" typ host")) this.diagLocalHost++;
+        else if (candidate.includes(" typ srflx")) this.diagLocalSrflx++;
         const payload = {
           candidate,
           sdp_mid: sdpMid,
@@ -761,12 +779,17 @@ export class RemoteViewerClient {
           const raw = ev.candidate.candidate;
           const sdpMid = ev.candidate.sdpMid ?? null;
           const sdpMLineIndex = ev.candidate.sdpMLineIndex ?? null;
+          const parts = raw.split(/\s+/);
+
+          // Skip IPv6 candidates so the IPv4-only Rust host never wastes ICE checks on IPv6.
+          if (parts.length >= 6 && parts[4].includes(":")) {
+            return;
+          }
 
           // If Chromium/Android WebView obfuscated our LAN IP behind a `.local` mDNS hostname,
           // also emit companion real-LAN-IPv4 host candidates on the exact same UDP port so
           // same-Wi-Fi hosts connect in <5ms even when mDNS or router NAT hairpinning fails!
           if (localLanIpv4s.length > 0 && raw.includes(".local")) {
-            const parts = raw.split(/\s+/);
             // Format: candidate:<foundation> <component> <proto> <priority> <addr> <port> typ <type> ...
             if (
               parts.length >= 8 &&
@@ -887,6 +910,10 @@ export class RemoteViewerClient {
           window.clearTimeout(this.p2pNegotiationTimer);
           this.p2pNegotiationTimer = null;
         }
+        if (this.p2pDiagTimer !== null) {
+          window.clearInterval(this.p2pDiagTimer);
+          this.p2pDiagTimer = null;
+        }
         this.p2pMediaOpenMs = performance.now();
         this.cb.onTransportChange?.("p2p", false);
         this.cb.onStatus("connected", "P2P Directo (DTLS/UDP) activo");
@@ -974,6 +1001,24 @@ export class RemoteViewerClient {
       if (this.p2pNegotiationTimer !== null) {
         window.clearTimeout(this.p2pNegotiationTimer);
       }
+      if (this.p2pDiagTimer !== null) {
+        window.clearInterval(this.p2pDiagTimer);
+      }
+      this.p2pDiagTimer = window.setInterval(() => {
+        if (this.rtcPc !== pc || this.p2pMediaReady || this.manualDisconnect) {
+          if (this.p2pDiagTimer !== null) {
+            window.clearInterval(this.p2pDiagTimer);
+            this.p2pDiagTimer = null;
+          }
+          return;
+        }
+        const ans = this.rtcRemoteDescSet ? "ok" : "wait";
+        const lan = this.diagLanIps.length > 0 ? this.diagLanIps[0] : "none";
+        this.cb.onStatus(
+          "connecting",
+          `Estableciendo túnel P2P... [ice:${pc.iceConnectionState} · ans:${ans} · lan:${lan} · L:${this.diagLocalHost}h/${this.diagLocalSrflx}s · R:${this.diagRemoteHost}h/${this.diagRemoteSrflx}s]`
+        );
+      }, 2500);
       this.p2pNegotiationTimer = window.setTimeout(() => {
         this.p2pNegotiationTimer = null;
         if (
@@ -1694,6 +1739,8 @@ export class RemoteViewerClient {
       case "rtc_ice_candidate": {
         const candidate = msg.candidate as string | undefined;
         if (candidate && this.rtcPc) {
+          if (candidate.includes(" typ host")) this.diagRemoteHost++;
+          else if (candidate.includes(" typ srflx")) this.diagRemoteSrflx++;
           const init: RTCIceCandidateInit = {
             candidate,
             sdpMid: (msg.sdp_mid as string | null) ?? undefined,

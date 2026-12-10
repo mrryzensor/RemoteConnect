@@ -21,6 +21,7 @@ use webrtc::data_channel::data_channel_message::DataChannelMessage;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
 use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
@@ -41,6 +42,9 @@ pub struct TurnOverrides {
 
 pub fn build_vpn_setting_engine() -> SettingEngine {
     let mut se = SettingEngine::default();
+    // Force IPv4 UDP (`Udp4`) so dual-stack IPv6 routers/Windows `::` sockets never hijack
+    // or stall same-Wi-Fi LAN ICE candidate pairing (especially on ISP IPv6 fiber routers).
+    se.set_network_types(vec![NetworkType::Udp4]);
     // QueryOnly resolves `.local` LAN mDNS candidates sent by Chrome/WebView2 while keeping real
     // host & VPN interface IPs (Tailscale/WireGuard/OpenVPN) unmasked so VPN/Android P2P works!
     se.set_ice_multicast_dns_mode(MulticastDnsMode::QueryOnly);
@@ -64,9 +68,6 @@ pub fn build_rtc_config(
         urls: vec![
             "stun:stun.cloudflare.com:3478".to_string(),
             "stun:stun.l.google.com:19302".to_string(),
-            "stun:stun1.l.google.com:19302".to_string(),
-            "stun:stun2.l.google.com:19302".to_string(),
-            "stun:stun3.l.google.com:19302".to_string(),
         ],
         ..Default::default()
     }];
