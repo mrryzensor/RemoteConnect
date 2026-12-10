@@ -986,7 +986,11 @@ async fn handle_ws(
                                 viewer_name,
                                 pin,
                                 viewer_public_key,
+                                ice_servers,
                             } => {
+                                if !ice_servers.is_empty() {
+                                    server_ice_servers = ice_servers;
+                                }
                                 let cred_ok = pin
                                     .as_deref()
                                     .map(|c| config.credential_matches(c))

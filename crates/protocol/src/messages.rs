@@ -53,6 +53,8 @@ pub enum SignalMessage {
         viewer_name: String,
         pin: Option<String>,
         viewer_public_key: String,
+        #[serde(default)]
+        ice_servers: Vec<IceServerConfig>,
     },
 
     /// Host Agent responds to an incoming connection request (after PIN check or user approval).

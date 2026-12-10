@@ -365,6 +365,7 @@ fn handle_signal_message(
                     viewer_name,
                     pin,
                     viewer_public_key: public_key,
+                    ice_servers: state.resolve_ice_servers(),
                 },
             );
         }

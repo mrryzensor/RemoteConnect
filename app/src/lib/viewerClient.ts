@@ -125,8 +125,10 @@ export class RemoteViewerClient {
   private p2pRetryCount = 0;
   private diagLocalHost = 0;
   private diagLocalSrflx = 0;
+  private diagLocalRelay = 0;
   private diagRemoteHost = 0;
   private diagRemoteSrflx = 0;
+  private diagRemoteRelay = 0;
   private diagLanIps: string[] = [];
 
   // Ordered signaling queue for WebRTC handshake messages
@@ -606,8 +608,10 @@ export class RemoteViewerClient {
     }
     this.diagLocalHost = 0;
     this.diagLocalSrflx = 0;
+    this.diagLocalRelay = 0;
     this.diagRemoteHost = 0;
     this.diagRemoteSrflx = 0;
+    this.diagRemoteRelay = 0;
     this.diagLanIps = [];
     const wasP2p = this.p2pMediaReady || this.p2pControlReady;
     this.p2pControlReady = false;
@@ -719,7 +723,7 @@ export class RemoteViewerClient {
 
     const forceRelay =
       hasTurn &&
-      (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 2);
+      (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 1);
 
     return {
       hasTurn,
@@ -761,6 +765,7 @@ export class RemoteViewerClient {
         sentCandidates.add(candidate);
         if (candidate.includes(" typ host")) this.diagLocalHost++;
         else if (candidate.includes(" typ srflx")) this.diagLocalSrflx++;
+        else if (candidate.includes(" typ relay")) this.diagLocalRelay++;
         const payload = {
           candidate,
           sdp_mid: sdpMid,
@@ -1021,7 +1026,7 @@ export class RemoteViewerClient {
         const lan = this.diagLanIps.length > 0 ? this.diagLanIps[0] : "none";
         this.cb.onStatus(
           "connecting",
-          `Estableciendo túnel P2P... [ice:${pc.iceConnectionState} · ans:${ans} · lan:${lan} · L:${this.diagLocalHost}h/${this.diagLocalSrflx}s · R:${this.diagRemoteHost}h/${this.diagRemoteSrflx}s]`
+          `Estableciendo túnel P2P... [ice:${pc.iceConnectionState} · ans:${ans} · lan:${lan} · L:${this.diagLocalHost}h/${this.diagLocalSrflx}s/${this.diagLocalRelay}r · R:${this.diagRemoteHost}h/${this.diagRemoteSrflx}s/${this.diagRemoteRelay}r]`
         );
       }, 2500);
       this.p2pNegotiationTimer = window.setTimeout(() => {
@@ -1746,6 +1751,7 @@ export class RemoteViewerClient {
         if (candidate && this.rtcPc) {
           if (candidate.includes(" typ host")) this.diagRemoteHost++;
           else if (candidate.includes(" typ srflx")) this.diagRemoteSrflx++;
+          else if (candidate.includes(" typ relay")) this.diagRemoteRelay++;
           const init: RTCIceCandidateInit = {
             candidate,
             sdpMid: (msg.sdp_mid as string | null) ?? undefined,
