@@ -33,6 +33,9 @@ def main() -> None:
     # 2. Patch AndroidManifest.xml with permissions & services
     manifest = manifest_path.read_text(encoding="utf-8")
     perms = [
+        '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+        '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
+        '    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
         '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />',
@@ -129,6 +132,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -192,6 +197,7 @@ class MainActivity : TauriActivity() {{
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
     webView.addJavascriptInterface(AndroidVoiceBridge(), "AndroidVoice")
     webView.addJavascriptInterface(AndroidClipboardBridge(), "AndroidClipboard")
+    webView.addJavascriptInterface(AndroidNetworkBridge(), "AndroidNetwork")
 
     // Notify JS of Android soft keyboard (IME) visibility & exact height in CSS dp
     // so special-keys dock auto-hides and pan bounds pull the bottom desktop above Gboard!
@@ -392,6 +398,34 @@ class MainActivity : TauriActivity() {{
           // ignore on older devices
         }}
       }}
+    }}
+  }}
+
+  inner class AndroidNetworkBridge {{
+    @JavascriptInterface
+    fun getLocalIpv4s(): String {{
+      val ips = LinkedHashSet<String>()
+      try {{
+        val ifaces = NetworkInterface.getNetworkInterfaces()
+        while (ifaces != null && ifaces.hasMoreElements()) {{
+          val nif = ifaces.nextElement()
+          if (!nif.isUp || nif.isLoopback) continue
+          val addrs = nif.inetAddresses
+          while (addrs.hasMoreElements()) {{
+            val addr = addrs.nextElement()
+            if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {{
+              val host = addr.hostAddress ?: continue
+              if (addr.isSiteLocalAddress || host.startsWith("100.")) {{
+                ips.add(host)
+              }}
+            }}
+          }}
+        }}
+      }} catch (_: Exception) {{
+        // ignore network enumeration error
+      }}
+      val jsonItems = ips.joinToString(",") {{ "\\"$it\\"" }}
+      return "[$jsonItems]"
     }}
   }}
 

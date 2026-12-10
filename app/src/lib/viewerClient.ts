@@ -13,6 +13,7 @@ import {
 import { base64ToBytes, bytesToBase64, E2eKeyPair, E2eSession } from "./crypto";
 import {
   closeLocalFileReader,
+  getLocalIpv4s,
   isTauriEnv,
   readLocalFileChunk,
   writeDownloadChunk,
@@ -719,18 +720,78 @@ export class RemoteViewerClient {
     this.closeP2p();
 
     try {
+      const localLanIpv4s = await getLocalIpv4s();
+      if (this.manualDisconnect || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const { config, hasTurn } = this.buildRtcConfiguration();
       const pc = new RTCPeerConnection(config);
       this.rtcPc = pc;
 
+      // Strictly buffer local ICE candidates until `rtc_offer` has been queued/sent
+      // so the remote host NEVER receives ICE candidates before the SDP offer.
+      let offerQueued = false;
+      const bufferedLocalIce: Array<{
+        candidate: string;
+        sdp_mid: string | null;
+        sdp_mline_index: number | null;
+      }> = [];
+      const sentCandidates = new Set<string>();
+
+      const emitLocalCandidate = (
+        candidate: string,
+        sdpMid: string | null,
+        sdpMLineIndex: number | null
+      ) => {
+        if (!candidate || sentCandidates.has(candidate)) return;
+        sentCandidates.add(candidate);
+        const payload = {
+          candidate,
+          sdp_mid: sdpMid,
+          sdp_mline_index: sdpMLineIndex,
+        };
+        if (offerQueued) {
+          void this.sendEncryptedViaWs({ kind: "rtc_ice_candidate", ...payload });
+        } else {
+          bufferedLocalIce.push(payload);
+        }
+      };
+
       pc.onicecandidate = (ev) => {
+        if (this.rtcPc !== pc) return;
         if (ev.candidate && ev.candidate.candidate) {
-          void this.sendEncryptedViaWs({
-            kind: "rtc_ice_candidate",
-            candidate: ev.candidate.candidate,
-            sdp_mid: ev.candidate.sdpMid ?? null,
-            sdp_mline_index: ev.candidate.sdpMLineIndex ?? null,
-          });
+          const raw = ev.candidate.candidate;
+          const sdpMid = ev.candidate.sdpMid ?? null;
+          const sdpMLineIndex = ev.candidate.sdpMLineIndex ?? null;
+
+          // If Chromium/Android WebView obfuscated our LAN IP behind a `.local` mDNS hostname,
+          // also emit companion real-LAN-IPv4 host candidates on the exact same UDP port so
+          // same-Wi-Fi hosts connect in <5ms even when mDNS or router NAT hairpinning fails!
+          if (localLanIpv4s.length > 0 && raw.includes(".local")) {
+            const parts = raw.split(/\s+/);
+            // Format: candidate:<foundation> <component> <proto> <priority> <addr> <port> typ <type> ...
+            if (
+              parts.length >= 8 &&
+              parts[2].toLowerCase() === "udp" &&
+              parts[4].toLowerCase().endsWith(".local") &&
+              parts[6] === "typ" &&
+              parts[7] === "host"
+            ) {
+              const port = Number(parts[5]);
+              if (Number.isFinite(port) && port > 0 && port !== 9) {
+                const basePrio = Number(parts[3]);
+                localLanIpv4s.forEach((lanIp, idx) => {
+                  const cloned = parts.slice();
+                  cloned[0] = `${parts[0]}lan${idx}`;
+                  if (Number.isFinite(basePrio) && basePrio > idx + 1) {
+                    cloned[3] = String(basePrio - (idx + 1));
+                  }
+                  cloned[4] = lanIp;
+                  emitLocalCandidate(cloned.join(" "), sdpMid, sdpMLineIndex);
+                });
+              }
+            }
+          }
+
+          emitLocalCandidate(raw, sdpMid, sdpMLineIndex);
         }
       };
 
@@ -900,8 +961,14 @@ export class RemoteViewerClient {
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      if (this.rtcPc !== pc) return;
       if (offer.sdp) {
         await this.sendEncryptedViaWs({ kind: "rtc_offer", sdp: offer.sdp });
+      }
+      offerQueued = true;
+      for (const c of bufferedLocalIce.splice(0)) {
+        if (this.rtcPc !== pc) break;
+        void this.sendEncryptedViaWs({ kind: "rtc_ice_candidate", ...c });
       }
       // Guard against stalled ICE/DTLS handshake (12s window supports VPN RTT & TURN allocations)
       if (this.p2pNegotiationTimer !== null) {

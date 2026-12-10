@@ -496,12 +496,17 @@ impl AndroidP2p {
     }
 
     async fn handle_offer_inner(self: &Arc<Self>, sdp: String) -> Result<(), String> {
-        if let Some(old) = self.pc.lock().await.take() {
+        let had_previous_pc = self.pc.lock().await.take();
+        if let Some(old) = &had_previous_pc {
             let _ = old.close().await;
         }
         self.media_ready.store(false, Ordering::Release);
         self.remote_desc_set.store(false, Ordering::Release);
-        self.pending_candidates.lock().await.clear();
+        // Only clear queued candidates when renegotiating after a previous PeerConnection,
+        // never on the initial offer where LAN host candidates may arrive slightly ahead of SDP.
+        if had_previous_pc.is_some() {
+            self.pending_candidates.lock().await.clear();
+        }
 
         let mut se = SettingEngine::default();
         // QueryOnly resolves `.local` LAN mDNS candidates while keeping real LAN & VPN IPs unmasked.
@@ -632,19 +637,9 @@ impl AndroidP2p {
         pc.set_remote_description(offer)
             .await
             .map_err(|e| e.to_string())?;
-        // CRITICAL: store `pc` BEFORE flipping `remote_desc_set = true` so ICE candidates
-        // arriving during `create_answer`/`set_local_description` are NEVER dropped!
-        *self.pc.lock().await = Some(pc.clone());
-        self.remote_desc_set.store(true, Ordering::Release);
 
-        let queued: Vec<RTCIceCandidateInit> = {
-            let mut q = self.pending_candidates.lock().await;
-            std::mem::take(&mut *q)
-        };
-        for cand in queued {
-            let _ = pc.add_ice_candidate(cand).await;
-        }
-
+        // Send SDP answer immediately before draining queued candidates so mDNS lookup
+        // on `.local` candidates never blocks `RtcAnswer`.
         let answer = pc.create_answer(None).await.map_err(|e| e.to_string())?;
         let answer_sdp = answer.sdp.clone();
         pc.set_local_description(answer)
@@ -657,6 +652,21 @@ impl AndroidP2p {
             &self.e2e,
             &SessionMessage::RtcAnswer { sdp: answer_sdp },
         );
+
+        // Store `pc` BEFORE flipping `remote_desc_set = true`, then drain queued candidates asynchronously.
+        *self.pc.lock().await = Some(pc.clone());
+        self.remote_desc_set.store(true, Ordering::Release);
+
+        let queued: Vec<RTCIceCandidateInit> = {
+            let mut q = self.pending_candidates.lock().await;
+            std::mem::take(&mut *q)
+        };
+        for cand in queued {
+            let pc_c = pc.clone();
+            tokio::spawn(async move {
+                let _ = pc_c.add_ice_candidate(cand).await;
+            });
+        }
         Ok(())
     }
 

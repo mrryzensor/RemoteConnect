@@ -2711,6 +2711,39 @@ fn remove_device(state: State<'_, DesktopState>, device_id: String) -> Vec<Saved
 }
 
 /// Broadcast a Wake-on-LAN (WoL) UDP Magic Packet (`FF*6 + MAC*16`) on the local LAN
+/// Returns active local private/LAN IPv4 addresses via OS routing table probes
+/// (zero network packets sent). Used by the WebView viewer to synthesize companion
+/// real-IP LAN host candidates alongside browser `.local` mDNS candidates so same-Wi-Fi
+/// P2P connects instantly even when mDNS or router NAT hairpinning is blocked.
+#[tauri::command]
+fn get_local_ipv4s() -> Vec<String> {
+    let mut ips: Vec<String> = Vec::new();
+    let probes = [
+        "1.1.1.1:80",
+        "8.8.8.8:80",
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "10.0.0.1:80",
+        "172.16.0.1:80",
+    ];
+    for target in probes {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+            if sock.connect(target).is_ok() {
+                if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                    let ip = *addr.ip();
+                    if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                        let s = ip.to_string();
+                        if !ips.contains(&s) {
+                            ips.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ips
+}
+
 /// (ports 9 and 7) to wake up a sleeping or powered-off PC.
 #[tauri::command]
 fn send_wake_on_lan(mac: String) -> Result<(), String> {
@@ -3320,6 +3353,7 @@ pub fn run() {
             save_device,
             remove_device,
             send_wake_on_lan,
+            get_local_ipv4s,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RemoteConnect application");

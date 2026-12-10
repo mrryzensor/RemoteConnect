@@ -661,29 +661,44 @@ async fn run_viewer_session(
                                 let pc = Arc::new(pc);
                                 *pc_slot.lock().await = Some(pc.clone());
 
+                                // Buffer local ICE candidates until `RtcOffer` is sent so the host
+                                // always receives the SDP offer strictly before any ICE candidate.
+                                let offer_sent = Arc::new(AtomicBool::new(false));
+                                let buffered_local_ice: Arc<AsyncMutex<Vec<SessionMessage>>> =
+                                    Arc::new(AsyncMutex::new(Vec::new()));
+
                                 // Send ICE candidates E2E over signaling WS
                                 {
                                     let out_c = out_tx.clone();
                                     let sid_c = session_id.clone();
                                     let e2e_c = e2e.clone();
+                                    let offer_sent_c = offer_sent.clone();
+                                    let buf_ice_c = buffered_local_ice.clone();
                                     pc.on_ice_candidate(Box::new(move |cand| {
                                         let out_c = out_c.clone();
                                         let sid_c = sid_c.clone();
                                         let e2e_c = e2e_c.clone();
+                                        let offer_sent_c = offer_sent_c.clone();
+                                        let buf_ice_c = buf_ice_c.clone();
                                         Box::pin(async move {
                                             if let Some(c) = cand {
                                                 if let Ok(init) = c.to_json() {
                                                     if !init.candidate.is_empty() {
-                                                        crate::send_encrypted_session_msg(
-                                                            &out_c,
-                                                            &sid_c,
-                                                            &e2e_c,
-                                                            &SessionMessage::RtcIceCandidate {
-                                                                candidate: init.candidate,
-                                                                sdp_mid: init.sdp_mid,
-                                                                sdp_mline_index: init.sdp_mline_index,
-                                                            },
-                                                        );
+                                                        let msg = SessionMessage::RtcIceCandidate {
+                                                            candidate: init.candidate,
+                                                            sdp_mid: init.sdp_mid,
+                                                            sdp_mline_index: init.sdp_mline_index,
+                                                        };
+                                                        if offer_sent_c.load(Ordering::Acquire) {
+                                                            crate::send_encrypted_session_msg(
+                                                                &out_c,
+                                                                &sid_c,
+                                                                &e2e_c,
+                                                                &msg,
+                                                            );
+                                                        } else {
+                                                            buf_ice_c.lock().await.push(msg);
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1053,6 +1068,17 @@ async fn run_viewer_session(
                                             &e2e,
                                             &SessionMessage::RtcOffer { sdp },
                                         );
+                                        offer_sent.store(true, Ordering::Release);
+                                        let flushed: Vec<SessionMessage> =
+                                            buffered_local_ice.lock().await.drain(..).collect();
+                                        for msg in flushed {
+                                            crate::send_encrypted_session_msg(
+                                                &out_tx,
+                                                &session_id,
+                                                &e2e,
+                                                &msg,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -1063,13 +1089,16 @@ async fn run_viewer_session(
                                         if let Ok(smsg) = serde_json::from_slice::<SessionMessage>(&plain) {
                                             match smsg {
                                                 SessionMessage::RtcAnswer { sdp } => {
-                                                    if let Some(pc) = pc_slot.lock().await.as_ref() {
+                                                    if let Some(pc) = pc_slot.lock().await.clone() {
                                                         if let Ok(desc) = RTCSessionDescription::answer(sdp) {
                                                             if pc.set_remote_description(desc).await.is_ok() {
                                                                 remote_desc_set.store(true, Ordering::Release);
                                                                 let queued: Vec<_> = pending_ice.lock().await.drain(..).collect();
                                                                 for cand in queued {
-                                                                    let _ = pc.add_ice_candidate(cand).await;
+                                                                    let pc_c = pc.clone();
+                                                                    tokio::spawn(async move {
+                                                                        let _ = pc_c.add_ice_candidate(cand).await;
+                                                                    });
                                                                 }
                                                             }
                                                         }
@@ -1088,8 +1117,10 @@ async fn run_viewer_session(
                                                     };
                                                     if !remote_desc_set.load(Ordering::Acquire) {
                                                         pending_ice.lock().await.push(init);
-                                                    } else if let Some(pc) = pc_slot.lock().await.as_ref() {
-                                                        let _ = pc.add_ice_candidate(init).await;
+                                                    } else if let Some(pc) = pc_slot.lock().await.clone() {
+                                                        tokio::spawn(async move {
+                                                            let _ = pc.add_ice_candidate(init).await;
+                                                        });
                                                     }
                                                 }
                                                 _ => {}

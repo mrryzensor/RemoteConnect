@@ -550,3 +550,41 @@ export async function onViewerSystemKey(
     (event) => cb(event.payload)
   );
 }
+
+/**
+ * Discover active local LAN IPv4 addresses on Android (via Kotlin NetworkInterface bridge)
+ * or Desktop/Android Tauri (via Rust UDP routing probe). Returns an empty array in plain web browsers.
+ */
+export async function getLocalIpv4s(): Promise<string[]> {
+  const out = new Set<string>();
+  const addIfValid = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const ip = raw.trim();
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && !ip.startsWith("127.") && !ip.startsWith("169.254.") && ip !== "0.0.0.0") {
+      out.add(ip);
+    }
+  };
+  try {
+    const androidNet = (window as unknown as { AndroidNetwork?: { getLocalIpv4s?: () => string } })
+      .AndroidNetwork;
+    if (androidNet?.getLocalIpv4s) {
+      const parsed = JSON.parse(androidNet.getLocalIpv4s());
+      if (Array.isArray(parsed)) {
+        for (const ip of parsed) addIfValid(ip);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  if (isTauriEnv()) {
+    try {
+      const rustIps = await invoke<string[]>("get_local_ipv4s");
+      if (Array.isArray(rustIps)) {
+        for (const ip of rustIps) addIfValid(ip);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return Array.from(out);
+}

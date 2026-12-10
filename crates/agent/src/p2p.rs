@@ -404,13 +404,19 @@ impl P2pManager {
 
     async fn handle_offer_inner(self: &Arc<Self>, sdp: String) -> anyhow::Result<()> {
         // Close any previous peer connection
-        if let Some(old_pc) = self.pc.lock().await.take() {
+        let had_previous_pc = self.pc.lock().await.take();
+        if let Some(old_pc) = &had_previous_pc {
             let _ = old_pc.close().await;
         }
         self.media_ready.store(false, Ordering::Release);
         self.control_ready.store(false, Ordering::Release);
         self.remote_desc_set.store(false, Ordering::Release);
-        self.pending_candidates.lock().await.clear();
+        // Only clear queued candidates when renegotiating after a previous PeerConnection.
+        // On a fresh session, LAN host candidates can arrive over WebSocket milliseconds
+        // before `rtc_offer` — clearing them would drop same-Wi-Fi direct candidates!
+        if had_previous_pc.is_some() {
+            self.pending_candidates.lock().await.clear();
+        }
 
         let se = build_vpn_setting_engine();
         let api = APIBuilder::new().with_setting_engine(se).build();
@@ -661,20 +667,9 @@ impl P2pManager {
 
         let offer = RTCSessionDescription::offer(sdp)?;
         pc.set_remote_description(offer).await?;
-        // CRITICAL: store `pc` BEFORE flipping `remote_desc_set = true` so ICE candidates
-        // arriving during `create_answer`/`set_local_description` are NEVER dropped!
-        *self.pc.lock().await = Some(pc.clone());
-        self.remote_desc_set.store(true, Ordering::Release);
 
-        // Drain any ICE candidates that arrived before set_remote_description
-        let queued: Vec<RTCIceCandidateInit> = {
-            let mut q = self.pending_candidates.lock().await;
-            std::mem::take(&mut *q)
-        };
-        for cand in queued {
-            let _ = pc.add_ice_candidate(cand).await;
-        }
-
+        // Create & send the SDP answer IMMEDIATELY before processing queued ICE candidates
+        // so a slow `.local` mDNS candidate can NEVER delay or starve `RtcAnswer`!
         let answer = pc.create_answer(None).await?;
         let answer_sdp = answer.sdp.clone();
         pc.set_local_description(answer).await?;
@@ -685,6 +680,22 @@ impl P2pManager {
             &self.e2e,
             &SessionMessage::RtcAnswer { sdp: answer_sdp },
         );
+
+        // Store `pc` BEFORE flipping `remote_desc_set = true` so incoming ICE candidates
+        // are NEVER dropped, then drain any pre-answer candidates asynchronously in parallel.
+        *self.pc.lock().await = Some(pc.clone());
+        self.remote_desc_set.store(true, Ordering::Release);
+
+        let queued: Vec<RTCIceCandidateInit> = {
+            let mut q = self.pending_candidates.lock().await;
+            std::mem::take(&mut *q)
+        };
+        for cand in queued {
+            let pc_c = pc.clone();
+            tokio::spawn(async move {
+                let _ = pc_c.add_ice_candidate(cand).await;
+            });
+        }
 
         Ok(())
     }
