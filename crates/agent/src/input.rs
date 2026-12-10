@@ -206,11 +206,20 @@ impl InputController {
             let _ = crate::win_gdi::sync_thread_to_input_desktop();
         }
 
-        // Mobile / Android soft keyboard sends `code == ""` with literal Unicode text/characters.
-        // Using `enigo.text()` injects Win32 `KEYEVENTF_UNICODE` events, which accurately type ALL
-        // punctuation (.,;:?¿!¡@#$/()'"-_) and accents (áéíóúñ) regardless of remote keyboard layout!
+        // Mobile / Android soft keyboard AND desktop symbol/punctuation typing send `code == ""`
+        // with literal Unicode characters. Using `enigo.text()` injects Win32 `KEYEVENTF_UNICODE`
+        // events, which accurately type ALL punctuation (.,;:?¿!¡@#$/()'"-_) and accents (áéíóúñ)
+        // regardless of remote keyboard layout!
         if code.is_empty() && !key.is_empty() {
             if pressed {
+                #[cfg(target_os = "windows")]
+                {
+                    // If AltGr (RMenu/Control) was held on the viewer, release it briefly so
+                    // Windows apps don't swallow `KEYEVENTF_UNICODE` as an Alt/Ctrl shortcut.
+                    let _ = self.enigo.key(Key::RMenu, Direction::Release);
+                    let _ = self.enigo.key(Key::Alt, Direction::Release);
+                    let _ = self.enigo.key(Key::Control, Direction::Release);
+                }
                 if let Err(e) = self.enigo.text(key) {
                     warn!("enigo.text failed ({}): {:?}", key, e);
                 }
@@ -352,6 +361,26 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
                     if b.is_ascii_digit() {
                         return Some(Key::Other(b as u32));
                     }
+                }
+                // Map OEM punctuation keys to Windows Virtual Keys for Ctrl/Win shortcuts
+                // (e.g. Ctrl+/, Ctrl+-, Ctrl+=, Win+.)
+                let oem_vk = match code {
+                    "Semicolon" => Some(0xBA),
+                    "Equal" => Some(0xBB),
+                    "Comma" => Some(0xBC),
+                    "Minus" => Some(0xBD),
+                    "Period" => Some(0xBE),
+                    "Slash" => Some(0xBF),
+                    "Backquote" => Some(0xC0),
+                    "BracketLeft" => Some(0xDB),
+                    "Backslash" => Some(0xDC),
+                    "BracketRight" => Some(0xDD),
+                    "Quote" => Some(0xDE),
+                    "IntlBackslash" => Some(0xE2),
+                    _ => None,
+                };
+                if let Some(vk) = oem_vk {
+                    return Some(Key::Other(vk));
                 }
             }
             let mut chars2 = key.chars();

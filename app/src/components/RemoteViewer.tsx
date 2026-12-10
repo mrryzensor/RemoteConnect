@@ -277,6 +277,7 @@ export function RemoteViewer({
   const statusRef = useRef(status);
   statusRef.current = status;
   const pasteHandledAtRef = useRef<number>(0);
+  const unicodeKeysRef = useRef<Set<string>>(new Set());
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
   const [retryPin, setRetryPin] = useState(pin || "");
   const [showRetryPin, setShowRetryPin] = useState(false);
@@ -1828,7 +1829,37 @@ export function RemoteViewer({
             }
           }
 
-          // No files/folders on local clipboard -> sync text if present, then forward Ctrl+V
+          // No Explorer files/folders -> check for copied bitmap/screenshot image (Win+Shift+S, Copy Image)
+          if (permissionsRef.current.allow_file_transfer && navigator.clipboard?.read) {
+            try {
+              const items = await navigator.clipboard.read();
+              for (const item of items) {
+                const imgType = item.types.find((t) => t.startsWith("image/"));
+                if (imgType) {
+                  const blob = await item.getType(imgType);
+                  if (blob.size > 0) {
+                    const ext = imgType.includes("jpeg") || imgType.includes("jpg")
+                      ? "jpg"
+                      : imgType.includes("webp")
+                        ? "webp"
+                        : imgType.includes("gif")
+                          ? "gif"
+                          : "png";
+                    const file = new File([blob], `clipboard-image-${Date.now()}.${ext}`, {
+                      type: imgType,
+                    });
+                    flashToast(`Pegando imagen en la PC remota (${formatBytes(file.size)})...`);
+                    await clientRef.current?.pasteFileToHost(file, true);
+                    return;
+                  }
+                }
+              }
+            } catch {
+              // Clipboard image read not available or denied -> fall through to text
+            }
+          }
+
+          // No files/folders/image on local clipboard -> sync text if present, then forward Ctrl+V
           const clipText = await readLocalClipboardText();
           if (clipText) {
             clientRef.current?.sendClipboard(clipText);
@@ -1895,6 +1926,20 @@ export function RemoteViewer({
     else if (isAltRight) held.altGr = true;
     else if (isShiftKey) held.shift = true;
 
+    // For printable punctuation, shifted symbols (? ! : ; ( ) " / _ @ # etc.) and accented/non-ASCII
+    // characters typed without Ctrl/Meta/Alt shortcuts, inject via Unicode (`code = ""`) so
+    // `Shift + ...` and `AltGr + ...` ALWAYS produce the exact character typed on Windows/macOS/Linux
+    // regardless of the remote PC's keyboard layout!
+    const isAltGr = e.getModifierState("AltGraph") || (e.ctrlKey && e.altKey);
+    const hasShortcutMod = (e.ctrlKey && !isAltGr) || (e.altKey && !isAltGr) || e.metaKey;
+    if (!hasShortcutMod && e.key.length === 1 && !/^[a-zA-Z0-9 ]$/.test(e.key)) {
+      if (e.code) {
+        unicodeKeysRef.current.add(e.code);
+      }
+      clientRef.current?.sendKeyEvent("", e.key, true);
+      return;
+    }
+
     clientRef.current?.sendKeyEvent(e.code, e.key, true);
   };
 
@@ -1904,6 +1949,10 @@ export function RemoteViewer({
       return;
     }
     e.preventDefault();
+    if (e.code && unicodeKeysRef.current.has(e.code)) {
+      unicodeKeysRef.current.delete(e.code);
+      return;
+    }
     const held = remoteHeldModsRef.current;
     if (e.code === "MetaLeft" || e.code === "MetaRight" || e.key === "Meta") held.meta = false;
     else if (e.code === "ControlLeft" || e.code === "ControlRight") held.ctrl = false;
