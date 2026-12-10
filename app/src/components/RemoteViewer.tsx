@@ -1926,13 +1926,27 @@ export function RemoteViewer({
     else if (isAltRight) held.altGr = true;
     else if (isShiftKey) held.shift = true;
 
+    // Never forward Dead/IME composition keys (e.g. Spanish accent key ´ ` ^ ¨ ~) as raw OEM
+    // virtual keys — otherwise the remote PC types a stray `'` or `[` before the composed character!
+    if (e.key === "Dead" || e.key === "Process") {
+      if (e.code) {
+        unicodeKeysRef.current.add(e.code);
+      }
+      return;
+    }
+
     // For printable punctuation, shifted symbols (? ! : ; ( ) " / _ @ # etc.) and accented/non-ASCII
     // characters typed without Ctrl/Meta/Alt shortcuts, inject via Unicode (`code = ""`) so
     // `Shift + ...` and `AltGr + ...` ALWAYS produce the exact character typed on Windows/macOS/Linux
     // regardless of the remote PC's keyboard layout!
     const isAltGr = e.getModifierState("AltGraph") || (e.ctrlKey && e.altKey);
     const hasShortcutMod = (e.ctrlKey && !isAltGr) || (e.altKey && !isAltGr) || e.metaKey;
-    if (!hasShortcutMod && e.key.length === 1 && !/^[a-zA-Z0-9 ]$/.test(e.key)) {
+    const isDoubleDead =
+      e.key === "´´" || e.key === "``" || e.key === "^^" || e.key === "¨¨" || e.key === "~~";
+    if (
+      !hasShortcutMod &&
+      (isDoubleDead || (e.key.length === 1 && !/^[a-zA-Z0-9 ]$/.test(e.key)))
+    ) {
       if (e.code) {
         unicodeKeysRef.current.add(e.code);
       }

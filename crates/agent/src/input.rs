@@ -206,6 +206,12 @@ impl InputController {
             let _ = crate::win_gdi::sync_thread_to_input_desktop();
         }
 
+        // Ignore dead-key / IME composition placeholders so they never emit a stray OEM key (e.g. `'`)
+        // before the composed accented character (`á`, `é`, `í`, `ó`, `ú`, `´`).
+        if key == "Dead" || key == "Process" {
+            return;
+        }
+
         // Mobile / Android soft keyboard AND desktop symbol/punctuation typing send `code == ""`
         // with literal Unicode characters. Using `enigo.text()` injects Win32 `KEYEVENTF_UNICODE`
         // events, which accurately type ALL punctuation (.,;:?¿!¡@#$/()'"-_) and accents (áéíóúñ)
