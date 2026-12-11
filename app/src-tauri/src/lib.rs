@@ -2188,6 +2188,14 @@ fn write_local_clipboard_text(text: String) -> bool {
 }
 
 #[tauri::command]
+fn write_local_clipboard_paths(paths: Vec<String>) -> bool {
+    #[cfg(not(target_os = "android"))]
+    { remoteconnect_agent::clipboard::set_local_desktop_clipboard_files(&paths) }
+    #[cfg(target_os = "android")]
+    { let _ = paths; false }
+}
+
+#[tauri::command]
 fn save_clipboard_file_to_local(
     file_name: String,
     data_b64: String,
@@ -2248,7 +2256,9 @@ fn save_clipboard_file_to_local(
 
     #[cfg(not(target_os = "android"))]
     if copy_to_clipboard {
-        let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+        if !remoteconnect_agent::clipboard::set_local_desktop_clipboard_files(&[path_str.clone()]) {
+            return Err("No se pudo colocar el archivo en el portapapeles local".into());
+        }
     }
 
     Ok(path_str)
@@ -2334,7 +2344,9 @@ fn write_download_chunk(
         let path_str = clip_target.to_string_lossy().to_string();
         #[cfg(not(target_os = "android"))]
         if copy_to_clipboard {
-            let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+            if !remoteconnect_agent::clipboard::set_local_desktop_clipboard_files(&[path_str.clone()]) {
+                return Err("No se pudo colocar la carpeta en el portapapeles local".into());
+            }
         }
         return Ok(Some(path_str));
     }
@@ -2407,12 +2419,16 @@ fn write_download_chunk(
             if copy_to_clipboard {
                 if safe_rel == std::path::Path::new("remote-clipboard-image.bmp") {
                     if let Ok(bmp_bytes) = fs::read(&clip_target) {
-                        let _ = remoteconnect_agent::clipboard::set_local_desktop_clipboard_bitmap(
+                        if !remoteconnect_agent::clipboard::set_local_desktop_clipboard_bitmap(
                             &bmp_bytes,
-                        );
+                        ) { return Err("No se pudo colocar la imagen en el portapapeles local".into()); }
+                    } else {
+                        return Err("No se pudo leer la imagen recibida".into());
                     }
                 } else {
-                    let _ = remoteconnect_agent::clipboard::set_clipboard_files(&[path_str.clone()]);
+                    if !remoteconnect_agent::clipboard::set_local_desktop_clipboard_files(&[path_str.clone()]) {
+                        return Err("No se pudo colocar el archivo en el portapapeles local".into());
+                    }
                 }
             }
             return Ok(Some(path_str));
@@ -3373,6 +3389,7 @@ pub fn run() {
             regenerate_pin,
             set_viewer_keyboard_grab,
             write_local_clipboard_text,
+            write_local_clipboard_paths,
             read_local_clipboard_text,
             save_clipboard_file_to_local,
             write_download_chunk,

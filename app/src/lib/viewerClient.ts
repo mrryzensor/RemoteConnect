@@ -54,6 +54,7 @@ export interface ViewerCallbacks {
   }) => void;
   onFileDownloadComplete: (fileName: string, blob: Blob) => void;
   onFileSavedToLocal?: (savedPath: string, label: string) => void;
+  shouldCopyDownloadToClipboard?: (label: string) => boolean;
   onFileStatus: (ok: boolean, message: string) => void;
   onTransferProgress?: (progress: TransferProgress | null) => void;
   onVoiceCallControl?: (action: string) => void;
@@ -130,6 +131,8 @@ export class RemoteViewerClient {
   private diagRemoteSrflx = 0;
   private diagRemoteRelay = 0;
   private diagLanIps: string[] = [];
+  private diagLocalHostAddrs = new Set<string>();
+  private diagRemoteHostAddrs = new Set<string>();
 
   // Ordered signaling queue for WebRTC handshake messages
   private sendQueue: Promise<void> = Promise.resolve();
@@ -609,6 +612,8 @@ export class RemoteViewerClient {
     this.diagLocalHost = 0;
     this.diagLocalSrflx = 0;
     this.diagLocalRelay = 0;
+    this.diagLocalHostAddrs.clear();
+    this.diagRemoteHostAddrs.clear();
     this.diagRemoteHost = 0;
     this.diagRemoteSrflx = 0;
     this.diagRemoteRelay = 0;
@@ -766,7 +771,11 @@ export class RemoteViewerClient {
       ) => {
         if (!candidate || sentCandidates.has(candidate)) return;
         sentCandidates.add(candidate);
-        if (candidate.includes(" typ host")) this.diagLocalHost++;
+        if (candidate.includes(" typ host")) {
+          this.diagLocalHost++;
+          const fields = candidate.split(/\s+/);
+          if (fields.length >= 6) this.diagLocalHostAddrs.add(`${fields[4]}:${fields[5]}`);
+        }
         else if (candidate.includes(" typ srflx")) this.diagLocalSrflx++;
         else if (candidate.includes(" typ relay")) this.diagLocalRelay++;
         const payload = {
@@ -1016,7 +1025,7 @@ export class RemoteViewerClient {
       if (this.p2pDiagTimer !== null) {
         window.clearInterval(this.p2pDiagTimer);
       }
-      this.p2pDiagTimer = window.setInterval(() => {
+      this.p2pDiagTimer = window.setInterval(async () => {
         if (this.rtcPc !== pc || this.p2pMediaReady || this.manualDisconnect) {
           if (this.p2pDiagTimer !== null) {
             window.clearInterval(this.p2pDiagTimer);
@@ -1026,9 +1035,22 @@ export class RemoteViewerClient {
         }
         const ans = this.rtcRemoteDescSet ? "ok" : "wait";
         const lan = this.diagLanIps.length > 0 ? this.diagLanIps[0] : "none";
+        let checks = "";
+        try {
+          const stats = await pc.getStats();
+          let sent = 0, received = 0;
+          stats.forEach((report) => {
+            if (report.type === "candidate-pair") {
+              sent += Number(report.requestsSent ?? 0);
+              received += Number(report.responsesReceived ?? 0);
+            }
+          });
+          checks = ` · checks:${sent}/${received}`;
+        } catch { /* Statistics are optional on older WebViews. */ }
+        if (this.rtcPc !== pc || this.p2pMediaReady || this.manualDisconnect) return;
         this.cb.onStatus(
           "connecting",
-          `Estableciendo túnel P2P... [ice:${pc.iceConnectionState} · ans:${ans} · lan:${lan} · L:${this.diagLocalHost}h/${this.diagLocalSrflx}s/${this.diagLocalRelay}r · R:${this.diagRemoteHost}h/${this.diagRemoteSrflx}s/${this.diagRemoteRelay}r]`
+          `Estableciendo túnel P2P... [ice:${pc.iceConnectionState} · ans:${ans} · lan:${lan} · L:${this.diagLocalHost}h/${this.diagLocalSrflx}s/${this.diagLocalRelay}r · R:${this.diagRemoteHost}h/${this.diagRemoteSrflx}s/${this.diagRemoteRelay}r${checks} · local:${[...this.diagLocalHostAddrs].join(",") || "-"} · remoto:${[...this.diagRemoteHostAddrs].join(",") || "-"}]`
         );
       }, 2500);
       this.p2pNegotiationTimer = window.setTimeout(() => {
@@ -1676,8 +1698,8 @@ export class RemoteViewerClient {
         }
 
         if (isTauriEnv()) {
-          const copyOnFinish = batchIsLast;
           const label = prog.label;
+          const copyOnFinish = batchIsLast && (this.cb.shouldCopyDownloadToClipboard?.(label) ?? true);
           this.downloadWriteQueue = this.downloadWriteQueue
             .then(async () => {
               const savedPath = await writeDownloadChunk({
@@ -1764,18 +1786,27 @@ export class RemoteViewerClient {
       case "rtc_ice_candidate": {
         const candidate = msg.candidate as string | undefined;
         if (candidate && this.rtcPc) {
-          if (candidate.includes(" typ host")) this.diagRemoteHost++;
+          if (candidate.includes(" typ host")) {
+            this.diagRemoteHost++;
+            const fields = candidate.split(/\s+/);
+            if (fields.length >= 6) this.diagRemoteHostAddrs.add(`${fields[4]}:${fields[5]}`);
+          }
           else if (candidate.includes(" typ srflx")) this.diagRemoteSrflx++;
           else if (candidate.includes(" typ relay")) this.diagRemoteRelay++;
           const init: RTCIceCandidateInit = {
             candidate,
-            sdpMid: (msg.sdp_mid as string | null) ?? undefined,
+            // Older Rust hosts send an empty MID with a valid m-line index.
+            // An empty MID is not a media section and Chromium rejects it.
+            sdpMid: typeof msg.sdp_mid === "string" && msg.sdp_mid.length > 0
+              ? msg.sdp_mid : undefined,
             sdpMLineIndex: (msg.sdp_mline_index as number | null) ?? undefined,
           };
           if (!this.rtcRemoteDescSet) {
             this.pendingRemoteIce.push(init);
           } else {
-            void this.rtcPc.addIceCandidate(init).catch(() => {});
+            void this.rtcPc.addIceCandidate(init).catch((err) => {
+              console.warn("No se pudo agregar un candidato ICE remoto:", err);
+            });
           }
         }
         break;
@@ -1880,12 +1911,18 @@ export class RemoteViewerClient {
         this.p2pControlReady = true;
         this.rtcControlDc.send(JSON.stringify(inner));
         return Promise.resolve();
-      } catch {
+      } catch (err) {
         this.p2pControlReady = false;
+        if (inner.kind === "file_chunk" || inner.kind === "clipboard_file_paste") {
+          return Promise.reject(err);
+        }
       }
     }
     if (inner.kind === "stream_config") {
       this.pendingStreamConfig = inner;
+    }
+    if (inner.kind === "file_chunk" || inner.kind === "clipboard_file_paste") {
+      return Promise.reject(new Error("El canal de transferencia está desconectado"));
     }
     // Strictly P2P-only: never relay control/input/files through the signaling server.
     return Promise.resolve();

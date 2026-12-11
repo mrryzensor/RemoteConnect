@@ -5,6 +5,27 @@ use std::path::Path;
 use arboard::Clipboard;
 use remoteconnect_protocol::ClipboardFileInfo;
 
+// EmptyClipboard requires a non-null owner window for subsequent SetClipboardData.
+// A hidden window belongs to this thread and is destroyed after the data is set.
+#[cfg(target_os = "windows")]
+fn with_clipboard_owner(write: impl FnOnce() -> bool) -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE};
+    unsafe {
+        let Ok(owner) = CreateWindowExW(
+            WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0),
+            0, 0, 0, 0, None, None, None, None,
+        ) else { return false };
+        let result = if let Ok(clip) = clipboard_win::Clipboard::new_attempts_for(owner.0, 25) {
+            let ok = write();
+            drop(clip);
+            ok
+        } else { false };
+        let _ = DestroyWindow(owner);
+        result
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn get_clipboard_text() -> Option<String> {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
@@ -110,14 +131,21 @@ pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
 #[cfg(target_os = "windows")]
 pub fn set_clipboard_files(paths: &[String]) -> bool {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
-    use clipboard_win::{raw, Clipboard};
+    set_local_desktop_clipboard_files(paths)
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_local_desktop_clipboard_files(paths: &[String]) -> bool {
+    use clipboard_win::raw;
     if paths.is_empty() {
         return false;
     }
-    let Ok(_clip) = Clipboard::new_attempts(10) else {
-        return false;
-    };
-    raw::set_file_list(paths).is_ok()
+    with_clipboard_owner(|| raw::set_file_list_with(paths, clipboard_win::options::DoClear).is_ok())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_local_desktop_clipboard_files(_paths: &[String]) -> bool {
+    false
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -192,8 +220,8 @@ pub fn set_clipboard_bitmap(bmp_bytes: &[u8]) -> bool {
         return false;
     }
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
-    use clipboard_win::{formats, set_clipboard};
-    set_clipboard(formats::Bitmap, bmp_bytes).is_ok()
+    use clipboard_win::raw;
+    with_clipboard_owner(|| raw::set_bitmap_with(bmp_bytes, clipboard_win::options::DoClear).is_ok())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -207,8 +235,8 @@ pub fn set_local_desktop_clipboard_bitmap(bmp_bytes: &[u8]) -> bool {
     if bmp_bytes.is_empty() || bmp_bytes.len() > MAX_CLIPBOARD_BMP_BYTES {
         return false;
     }
-    use clipboard_win::{formats, set_clipboard};
-    set_clipboard(formats::Bitmap, bmp_bytes).is_ok()
+    use clipboard_win::raw;
+    with_clipboard_owner(|| raw::set_bitmap_with(bmp_bytes, clipboard_win::options::DoClear).is_ok())
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -455,6 +455,15 @@ export async function writeLocalClipboardText(text: string): Promise<boolean> {
   }
 }
 
+export async function writeLocalClipboardPaths(paths: string[]): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    return await invoke<boolean>("write_local_clipboard_paths", { paths });
+  } catch {
+    return false;
+  }
+}
+
 export async function readLocalClipboardText(): Promise<string | null> {
   if (!isTauriEnv()) return null;
   try {

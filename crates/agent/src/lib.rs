@@ -1227,16 +1227,13 @@ fn start_session(
                             } else {
                                 Vec::new()
                             };
-                            let text = if files.is_empty() {
-                                get_clipboard_text()
+                            let bmp = if allow_files && files.is_empty() {
+                                get_clipboard_bitmap()
                             } else {
                                 None
                             };
-                            let bmp = if allow_files
-                                && files.is_empty()
-                                && text.as_deref().map(|t| t.is_empty()).unwrap_or(true)
-                            {
-                                get_clipboard_bitmap()
+                            let text = if files.is_empty() && bmp.is_none() {
+                                get_clipboard_text()
                             } else {
                                 None
                             };
@@ -1249,7 +1246,9 @@ fn start_session(
                         if !changed {
                             continue;
                         }
-                        if cur_seq != 0 {
+                        // A locked clipboard may temporarily return no formats. Retry
+                        // on the next tick instead of marking that copy as processed.
+                        if cur_seq != 0 && (!files.is_empty() || text_opt.is_some() || bmp_opt.is_some()) {
                             last_cb_seq.store(cur_seq, Ordering::Release);
                         }
                         if allow_files && !files.is_empty() {
@@ -1661,6 +1660,15 @@ fn handle_session_message(
                     }
                     if placed && paste_after_receive && sess.permissions.allow_input {
                         let _ = input_tx.send(InputAction::TriggerPaste);
+                    } else if !placed {
+                        let failure = SessionMessage::FileTransferStatus {
+                            transfer_id: uuid::Uuid::new_v4().to_string(),
+                            ok: false,
+                            message: "No se pudo escribir en el portapapeles del equipo remoto".into(),
+                        };
+                        if !sess.p2p.send_control_if_ready(&failure) {
+                            send_encrypted_session_msg(out_tx, session_id, &sess.e2e, &failure);
+                        }
                     }
                 }
             }

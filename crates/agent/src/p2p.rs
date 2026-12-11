@@ -171,6 +171,77 @@ mod ice_tests {
         assert_eq!(relay.ice_transport_policy, RTCIceTransportPolicy::Relay);
         assert!(relay.ice_servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn:")));
     }
+
+    #[tokio::test]
+    async fn direct_host_and_viewer_exchange_data_without_turn() {
+        use remoteconnect_protocol::{EphemeralKeyPair, SignalMessage};
+        let session_id = "lan-test";
+        let host_key = EphemeralKeyPair::generate();
+        let viewer_key = EphemeralKeyPair::generate();
+        let host_public = host_key.public_key_b64();
+        let viewer_public = viewer_key.public_key_b64();
+        let host_e2e = Arc::new(host_key.derive_session(&viewer_public, session_id).unwrap());
+        let viewer_e2e = viewer_key.derive_session(&host_public, session_id).unwrap();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        let host = P2pManager::spawn(
+            session_id.into(), host_e2e, ws_tx, vec![], TurnOverrides::default(),
+            |_| {}, || {}, |_| {}, |_, _| {},
+        );
+        let api = APIBuilder::new().with_setting_engine(build_vpn_setting_engine()).build();
+        let pc = Arc::new(api.new_peer_connection(RTCConfiguration::default()).await.unwrap());
+        let (candidate_tx, mut candidate_rx) = mpsc::unbounded_channel();
+        pc.on_ice_candidate(Box::new(move |candidate| {
+            let tx = candidate_tx.clone();
+            Box::pin(async move {
+                if let Some(candidate) = candidate {
+                    if let Ok(init) = candidate.to_json() { let _ = tx.send(init); }
+                }
+            })
+        }));
+        let channel = pc.create_data_channel("control", None).await.unwrap();
+        let (opened_tx, mut opened_rx) = mpsc::unbounded_channel();
+        channel.on_open(Box::new(move || {
+            let tx = opened_tx.clone();
+            Box::pin(async move { let _ = tx.send(()); })
+        }));
+        let offer = pc.create_offer(None).await.unwrap();
+        let sdp = offer.sdp.clone();
+        pc.set_local_description(offer).await.unwrap();
+        host.handle_offer(sdp);
+        let mut pending = Vec::new();
+        let mut answer_set = false;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    Some(()) = opened_rx.recv() => break,
+                    Some(candidate) = candidate_rx.recv() => {
+                        host.handle_ice_candidate(candidate.candidate, candidate.sdp_mid, candidate.sdp_mline_index);
+                    }
+                    Some(WsMessage::Text(text)) = ws_rx.recv() => {
+                        if let SignalMessage::EncryptedRelay { payload, .. } = serde_json::from_str(&text).unwrap() {
+                            let plain = viewer_e2e.decrypt_b64(&payload).unwrap();
+                            match serde_json::from_slice::<SessionMessage>(&plain).unwrap() {
+                                SessionMessage::RtcAnswer { sdp } => {
+                                    pc.set_remote_description(RTCSessionDescription::answer(sdp).unwrap()).await.unwrap();
+                                    answer_set = true;
+                                    for candidate in pending.drain(..) { pc.add_ice_candidate(candidate).await.unwrap(); }
+                                }
+                                SessionMessage::RtcIceCandidate { candidate, sdp_mid, sdp_mline_index } => {
+                                    assert!(sdp_mid.as_deref().map_or(true, |mid| !mid.is_empty()), "Chromium rejects an empty ICE media ID");
+                                    let init = RTCIceCandidateInit { candidate, sdp_mid, sdp_mline_index, username_fragment: None };
+                                    if answer_set { pc.add_ice_candidate(init).await.unwrap(); } else { pending.push(init); }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }).await.expect("direct ICE connection timed out");
+        assert_eq!(channel.ready_state(), RTCDataChannelState::Open);
+        pc.close().await.unwrap();
+        host.close();
+    }
 }
 
 /// Safe chunk payload size for SCTP DataChannels over Internet UDP (lowers retransmit stalls).
@@ -500,7 +571,10 @@ impl P2pManager {
                                     &e2e,
                                     &SessionMessage::RtcIceCandidate {
                                         candidate: init.candidate,
-                                        sdp_mid: init.sdp_mid,
+                                        // webrtc-rs 0.12 emits an empty sdpMid by default.
+                                        // Chromium treats it as an unknown media section;
+                                        // omit it and use the valid m-line index instead.
+                                        sdp_mid: init.sdp_mid.filter(|mid| !mid.is_empty()),
                                         sdp_mline_index: init.sdp_mline_index,
                                     },
                                 );

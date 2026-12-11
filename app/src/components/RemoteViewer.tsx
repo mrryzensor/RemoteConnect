@@ -54,6 +54,7 @@ import {
   startViewerMic,
   stopViewerMic,
   writeLocalClipboardText,
+  writeLocalClipboardPaths,
 } from "../lib/tauriBridge";
 import { base64ToBytes, bytesToBase64 } from "../lib/crypto";
 import {
@@ -280,6 +281,7 @@ export function RemoteViewer({
   statusRef.current = status;
   const pasteHandledAtRef = useRef<number>(0);
   const lastSyncedLocalSeqRef = useRef<number>(0);
+  const remoteClipboardBatchRef = useRef<{ remaining: Map<string, number>; paths: string[] } | null>(null);
   const unicodeKeysRef = useRef<Set<string>>(new Set());
   const [statusDetail, setStatusDetail] = useState("Iniciando conexión...");
   const [retryPin, setRetryPin] = useState(pin || "");
@@ -558,17 +560,20 @@ export function RemoteViewer({
       },
       onClipboardFiles: (files) => {
         setRemoteCopiedFiles(files);
-        // Auto-sync small copied remote files & bitmap images (<= 25 MB total, excluding folders)
-        // straight onto the local Desktop clipboard so Ctrl+V works bidirectionally!
-        const hasDir = files.some((f) => f.is_dir);
-        const totalBytes = files.reduce((acc, f) => acc + (f.size || 0), 0);
+        // Download all copied roots and restore the entire selection on the local clipboard.
         if (
           isTauriEnv() &&
           !isTouchDevice &&
           files.length > 0 &&
-          !hasDir &&
-          totalBytes <= 25 * 1024 * 1024
+          permissionsRef.current.allow_file_transfer
         ) {
+          if (files.length > 1) {
+            const remaining = new Map<string, number>();
+            for (const file of files) remaining.set(file.name, (remaining.get(file.name) ?? 0) + 1);
+            remoteClipboardBatchRef.current = { remaining, paths: [] };
+          } else {
+            remoteClipboardBatchRef.current = null;
+          }
           files.forEach((f) => client.requestFileDownload(f.path));
           const isRemoteImg =
             files.length === 1 && files[0].name === "remote-clipboard-image.bmp";
@@ -587,7 +592,26 @@ export function RemoteViewer({
         setEntries(data.entries);
         setFileError(data.error);
       },
+      shouldCopyDownloadToClipboard: (label) =>
+        !remoteClipboardBatchRef.current?.remaining.has(label),
       onFileSavedToLocal: (savedPath, label) => {
+        const batch = remoteClipboardBatchRef.current;
+        const count = batch?.remaining.get(label) ?? 0;
+        if (batch && count > 0) {
+          batch.paths.push(savedPath);
+          if (count === 1) batch.remaining.delete(label);
+          else batch.remaining.set(label, count - 1);
+          if (batch.remaining.size === 0) {
+            remoteClipboardBatchRef.current = null;
+            void writeLocalClipboardPaths(batch.paths).then(async (ok) => {
+              if (!ok) { flashToast("No se pudieron copiar los archivos al portapapeles local"); return; }
+              const seq = await getLocalClipboardSeq();
+              if (seq > 0) lastSyncedLocalSeqRef.current = seq;
+              flashToast(`${batch.paths.length} elementos listos para pegar`);
+            });
+          }
+          return;
+        }
         if (isTauriEnv()) {
           void getLocalClipboardSeq().then((seq) => {
             if (seq > 0) lastSyncedLocalSeqRef.current = seq;

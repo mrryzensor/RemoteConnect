@@ -34,6 +34,7 @@ def main() -> None:
     manifest = manifest_path.read_text(encoding="utf-8")
     perms = [
         '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+        '    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />',
         '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
         '    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
         '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
@@ -192,6 +193,14 @@ class MainActivity : TauriActivity() {{
   override fun onWebViewCreate(webView: WebView) {{
     super.onWebViewCreate(webView)
     activeWebView = webView
+    // Android 17 blocks LAN TCP/UDP for apps targeting API 37 until granted.
+    // WebView's WebRTC sockets inherit the host application's permission.
+    if (Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37) {{
+      val localNetworkPermission = "android.permission.ACCESS_LOCAL_NETWORK"
+      if (ContextCompat.checkSelfPermission(this, localNetworkPermission) != PackageManager.PERMISSION_GRANTED) {{
+        ActivityCompat.requestPermissions(this, arrayOf(localNetworkPermission), 47824)
+      }}
+    }}
     webView.addJavascriptInterface(AndroidUpdaterBridge(), "AndroidUpdater")
     webView.addJavascriptInterface(AndroidHostBridge(), "AndroidHost")
     webView.addJavascriptInterface(AndroidRecorderBridge(), "AndroidRecorder")
