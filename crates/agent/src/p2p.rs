@@ -227,7 +227,7 @@ mod ice_tests {
                                     for candidate in pending.drain(..) { pc.add_ice_candidate(candidate).await.unwrap(); }
                                 }
                                 SessionMessage::RtcIceCandidate { candidate, sdp_mid, sdp_mline_index } => {
-                                    assert!(sdp_mid.as_deref().map_or(true, |mid| !mid.is_empty()), "Chromium rejects an empty ICE media ID");
+                                    assert!(sdp_mid.as_deref().map_or(true, |mid| !mid.is_empty()), "ICE media ID should be omitted when unknown");
                                     let init = RTCIceCandidateInit { candidate, sdp_mid, sdp_mline_index, username_fragment: None };
                                     if answer_set { pc.add_ice_candidate(init).await.unwrap(); } else { pending.push(init); }
                                 }
@@ -572,8 +572,7 @@ impl P2pManager {
                                     &SessionMessage::RtcIceCandidate {
                                         candidate: init.candidate,
                                         // webrtc-rs 0.12 emits an empty sdpMid by default.
-                                        // Chromium treats it as an unknown media section;
-                                        // omit it and use the valid m-line index instead.
+                                        // Omit the unknown MID and use the m-line index.
                                         sdp_mid: init.sdp_mid.filter(|mid| !mid.is_empty()),
                                         sdp_mline_index: init.sdp_mline_index,
                                     },

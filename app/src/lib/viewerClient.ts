@@ -1796,7 +1796,7 @@ export class RemoteViewerClient {
           const init: RTCIceCandidateInit = {
             candidate,
             // Older Rust hosts send an empty MID with a valid m-line index.
-            // An empty MID is not a media section and Chromium rejects it.
+            // Omit the unknown MID and use the m-line index instead.
             sdpMid: typeof msg.sdp_mid === "string" && msg.sdp_mid.length > 0
               ? msg.sdp_mid : undefined,
             sdpMLineIndex: (msg.sdp_mline_index as number | null) ?? undefined,
