@@ -689,6 +689,7 @@ async fn run_viewer_session(
                                                             sdp_mid: init.sdp_mid,
                                                             sdp_mline_index: init.sdp_mline_index,
                                                         };
+                                                        let mut buffered = buf_ice_c.lock().await;
                                                         if offer_sent_c.load(Ordering::Acquire) {
                                                             crate::send_encrypted_session_msg(
                                                                 &out_c,
@@ -697,7 +698,7 @@ async fn run_viewer_session(
                                                                 &msg,
                                                             );
                                                         } else {
-                                                            buf_ice_c.lock().await.push(msg);
+                                                            buffered.push(msg);
                                                         }
                                                     }
                                                 }
@@ -1073,9 +1074,11 @@ async fn run_viewer_session(
                                             &e2e,
                                             &SessionMessage::RtcOffer { sdp },
                                         );
-                                        offer_sent.store(true, Ordering::Release);
-                                        let flushed: Vec<SessionMessage> =
-                                            buffered_local_ice.lock().await.drain(..).collect();
+                                        let flushed: Vec<SessionMessage> = {
+                                            let mut buffered = buffered_local_ice.lock().await;
+                                            offer_sent.store(true, Ordering::Release);
+                                            buffered.drain(..).collect()
+                                        };
                                         for msg in flushed {
                                             crate::send_encrypted_session_msg(
                                                 &out_tx,

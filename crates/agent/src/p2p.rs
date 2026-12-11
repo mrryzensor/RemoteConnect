@@ -685,10 +685,9 @@ impl P2pManager {
         // Store `pc` BEFORE flipping `remote_desc_set = true` so incoming ICE candidates
         // are NEVER dropped, then drain any pre-answer candidates asynchronously in parallel.
         *self.pc.lock().await = Some(pc.clone());
-        self.remote_desc_set.store(true, Ordering::Release);
-
         let queued: Vec<RTCIceCandidateInit> = {
             let mut q = self.pending_candidates.lock().await;
+            self.remote_desc_set.store(true, Ordering::Release);
             std::mem::take(&mut *q)
         };
         for cand in queued {
@@ -715,9 +714,12 @@ impl P2pManager {
                 sdp_mline_index,
                 username_fragment: None,
             };
-            if !mgr.remote_desc_set.load(Ordering::Acquire) {
-                mgr.pending_candidates.lock().await.push(init);
-                return;
+            {
+                let mut pending = mgr.pending_candidates.lock().await;
+                if !mgr.remote_desc_set.load(Ordering::Acquire) {
+                    pending.push(init);
+                    return;
+                }
             }
             if let Some(pc) = mgr.pc.lock().await.clone() {
                 let _ = pc.add_ice_candidate(init).await;
