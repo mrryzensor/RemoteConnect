@@ -1732,7 +1732,9 @@ export function RemoteViewer({
   };
 
   useEffect(() => {
-    const update = () => setLocalEditableFocused(isEditableTarget(document.activeElement));
+    // During focusout activeElement can still be the element losing focus.
+    // Read it after the complete focus transition, including focusin.
+    const update = () => queueMicrotask(() => setLocalEditableFocused(isEditableTarget(document.activeElement)));
     document.addEventListener("focusin", update);
     document.addEventListener("focusout", update);
     update();

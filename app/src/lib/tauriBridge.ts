@@ -559,15 +559,23 @@ export async function closeLocalFileReader(absPath: string): Promise<void> {
   }
 }
 
-export async function setViewerKeyboardGrab(active: boolean): Promise<boolean> {
-  if (!isTauriEnv()) return false;
-  try {
-    await invoke("set_viewer_keyboard_grab", { active });
-    return true;
-  } catch (error) {
-    console.warn("No se pudo cambiar la captura de teclado:", error);
-    return false;
-  }
+// Serialize state transitions: an earlier activation must not finish after a
+// later deactivation (or vice versa) when focus and tabs change quickly.
+let viewerKeyboardGrabQueue: Promise<void> = Promise.resolve();
+
+export function setViewerKeyboardGrab(active: boolean): Promise<boolean> {
+  if (!isTauriEnv()) return Promise.resolve(false);
+  const result = viewerKeyboardGrabQueue.then(async () => {
+    try {
+      await invoke("set_viewer_keyboard_grab", { active });
+      return true;
+    } catch (error) {
+      console.warn("No se pudo cambiar la captura de teclado:", error);
+      return false;
+    }
+  });
+  viewerKeyboardGrabQueue = result.then(() => undefined);
+  return result;
 }
 
 export async function onViewerSystemKey(
