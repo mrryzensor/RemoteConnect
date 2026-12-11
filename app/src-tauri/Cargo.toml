@@ -1,6 +1,6 @@
 [package]
 name = "remoteconnect-desktop"
-version = "0.1.111"
+version = "0.1.112"
 description = "RemoteConnect Desktop App (Host + Viewer)"
 authors = ["RemoteConnect"]
 edition = "2021"
@@ -50,5 +50,6 @@ windows = { version = "0.61", features = [
     "Win32_System_Services",
     "Win32_System_Threading",
     "Win32_UI_Shell",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

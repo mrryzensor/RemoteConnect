@@ -280,6 +280,8 @@ export function RemoteViewer({
   const [status, setStatus] = useState<
     "connecting" | "waiting_approval" | "connected" | "disconnected"
   >("connecting");
+  const [stageFocused, setStageFocused] = useState(false);
+  const hookMetaHeldRef = useRef(false);
   const statusRef = useRef(status);
   statusRef.current = status;
   const pasteHandledAtRef = useRef<number>(0);
@@ -1739,6 +1741,7 @@ export function RemoteViewer({
   }>({ ctrl: false, shift: false, alt: false, altGr: false, meta: false });
 
   const releaseAllRemoteModifiers = () => {
+    hookMetaHeldRef.current = false;
     const client = clientRef.current;
     const held = remoteHeldModsRef.current;
     if (held.meta) {
@@ -1786,30 +1789,33 @@ export function RemoteViewer({
     !showFiles &&
     !showBackstage &&
     !chatOpen &&
-    !isTouchDevice;
+    isDesktopTauri &&
+    stageFocused;
 
   useEffect(() => {
-    if (!isTauriEnv() || isTouchDevice) return;
-    void setViewerKeyboardGrab(canGrabSystemKeys);
-    return () => {
-      void setViewerKeyboardGrab(false);
-    };
-  }, [canGrabSystemKeys]);
-
-  useEffect(() => {
-    if (!isTauriEnv() || !canGrabSystemKeys) return;
+    if (!isDesktopTauri || !canGrabSystemKeys) return;
     let unlisten: (() => void) | undefined;
+    let disposed = false;
     void onViewerSystemKey(({ code, key, pressed }) => {
       if (isEditableTarget(document.activeElement)) return;
-      remoteHeldModsRef.current.meta = pressed;
+      if (code === "MetaLeft" || code === "MetaRight") {
+        hookMetaHeldRef.current = pressed;
+        remoteHeldModsRef.current.meta = pressed;
+      }
       clientRef.current?.sendKeyEvent(code, key, pressed);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else {
+        unlisten = fn;
+        void setViewerKeyboardGrab(true);
+      }
     });
     return () => {
+      disposed = true;
+      void setViewerKeyboardGrab(false);
       unlisten?.();
     };
-  }, [canGrabSystemKeys]);
+  }, [canGrabSystemKeys, isDesktopTauri]);
 
   // In desktop fullscreen, use the Keyboard Lock API so Windows key & Alt+Tab go directly
   // to the remote PC instead of opening the local Start Menu!
@@ -1824,7 +1830,10 @@ export function RemoteViewer({
       }
     ).keyboard;
     if (!kbd) return;
-    if (isFullscreen) {
+    const canLock = isDesktopTauri ? canGrabSystemKeys :
+      isActive && status === "connected" && permissions.allow_input &&
+      !showFiles && !showBackstage && !chatOpen && stageFocused;
+    if (isFullscreen && canLock) {
       kbd.lock?.(["MetaLeft", "MetaRight", "AltLeft", "AltRight", "Tab"]).catch(() => { });
     } else {
       kbd.unlock?.();
@@ -1832,7 +1841,7 @@ export function RemoteViewer({
     return () => {
       kbd.unlock?.();
     };
-  }, [isFullscreen, isTouchDevice]);
+  }, [isFullscreen, isTouchDevice, isDesktopTauri, canGrabSystemKeys, isActive, status, permissions.allow_input, showFiles, showBackstage, chatOpen, stageFocused]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (showFiles || status !== "connected" || isEditableTarget(e.target)) return;
@@ -1982,7 +1991,7 @@ export function RemoteViewer({
     const isAltRight = e.code === "AltRight";
     const isShiftKey = e.code === "ShiftLeft" || e.code === "ShiftRight";
 
-    if (held.meta && !e.metaKey && !isMetaKey) {
+    if (held.meta && !e.metaKey && !isMetaKey && !hookMetaHeldRef.current) {
       held.meta = false;
       clientRef.current?.sendKeyEvent("MetaLeft", "Meta", false);
     }
@@ -2023,7 +2032,7 @@ export function RemoteViewer({
     // `Shift + ...` and `AltGr + ...` ALWAYS produce the exact character typed on Windows/macOS/Linux
     // regardless of the remote PC's keyboard layout!
     const isAltGr = e.getModifierState("AltGraph") || (e.ctrlKey && e.altKey);
-    const hasShortcutMod = (e.ctrlKey && !isAltGr) || (e.altKey && !isAltGr) || e.metaKey;
+    const hasShortcutMod = (e.ctrlKey && !isAltGr) || (e.altKey && !isAltGr) || e.metaKey || hookMetaHeldRef.current;
     const isDoubleDead =
       e.key === "´´" || e.key === "``" || e.key === "^^" || e.key === "¨¨" || e.key === "~~";
     if (
@@ -3325,6 +3334,14 @@ export function RemoteViewer({
         ref={stageRef}
         className="viewer-stage"
         tabIndex={0}
+        onFocus={(e) => { if (e.target === e.currentTarget) setStageFocused(true); }}
+        onBlur={(e) => {
+          if (e.target === e.currentTarget) {
+            setStageFocused(false);
+            hookMetaHeldRef.current = false;
+            releaseAllRemoteModifiers();
+          }
+        }}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onPaste={handlePaste}

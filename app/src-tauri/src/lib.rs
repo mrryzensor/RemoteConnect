@@ -2076,6 +2076,7 @@ mod viewer_kbd_hook {
     use tauri::{AppHandle, Emitter};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
         GetWindowThreadProcessId, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, MSG,
@@ -2085,6 +2086,9 @@ mod viewer_kbd_hook {
     static GRAB_ACTIVE: AtomicBool = AtomicBool::new(false);
     static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
+    // Remember suppressed key-downs so their releases are also suppressed even
+    // when the user releases Alt or Ctrl first.
+    static SUPPRESSED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 
     #[derive(Clone, serde::Serialize)]
     struct SystemKeyPayload {
@@ -2095,6 +2099,74 @@ mod viewer_kbd_hook {
 
     pub fn set_grab(active: bool) {
         GRAB_ACTIVE.store(active, Ordering::Release);
+        if !active {
+            for key in &SUPPRESSED {
+                key.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    fn captured_key(
+        vk: u32, alt: bool, ctrl: bool, meta: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        const LETTERS: [&str; 26] = [
+            "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI",
+            "KeyJ", "KeyK", "KeyL", "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR",
+            "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+        ];
+        const DIGITS: [&str; 10] = [
+            "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9",
+        ];
+        const FUNCTION_KEYS: [&str; 12] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+        if meta && (0x41..=0x5A).contains(&vk) {
+            return Some((LETTERS[(vk - 0x41) as usize], ""));
+        }
+        if meta && (0x30..=0x39).contains(&vk) {
+            return Some((DIGITS[(vk - 0x30) as usize], ""));
+        }
+        if meta && (0x70..=0x7B).contains(&vk) {
+            let key = FUNCTION_KEYS[(vk - 0x70) as usize];
+            return Some((key, key));
+        }
+        match vk {
+            0x5B => Some(("MetaLeft", "Meta")),
+            0x5C => Some(("MetaRight", "Meta")),
+            0x2C => Some(("PrintScreen", "PrintScreen")),
+            0x09 if alt || meta => Some(("Tab", "Tab")),
+            0x1B if alt || ctrl || meta => Some(("Escape", "Escape")),
+            0x20 if alt || meta => Some(("Space", " ")),
+            0x73 if alt || meta => Some(("F4", "F4")),
+            0x25 if meta => Some(("ArrowLeft", "ArrowLeft")),
+            0x26 if meta => Some(("ArrowUp", "ArrowUp")),
+            0x27 if meta => Some(("ArrowRight", "ArrowRight")),
+            0x28 if meta => Some(("ArrowDown", "ArrowDown")),
+            0x21 if meta => Some(("PageUp", "PageUp")),
+            0x22 if meta => Some(("PageDown", "PageDown")),
+            0x23 if meta => Some(("End", "End")),
+            0x24 if meta => Some(("Home", "Home")),
+            0x2D if meta => Some(("Insert", "Insert")),
+            0x2E if meta => Some(("Delete", "Delete")),
+            0xBE if meta => Some(("Period", "")),
+            0xBC if meta => Some(("Comma", "")),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::captured_key;
+
+        #[test]
+        fn captures_system_shortcuts_without_stealing_ordinary_keys() {
+            assert_eq!(captured_key(0x2C, false, false, false).unwrap().0, "PrintScreen");
+            assert_eq!(captured_key(0x5B, false, false, false).unwrap().0, "MetaLeft");
+            assert_eq!(captured_key(0x09, true, false, false).unwrap().0, "Tab");
+            assert_eq!(captured_key(0x1B, false, true, false).unwrap().0, "Escape");
+            assert_eq!(captured_key(0x73, true, false, false).unwrap().0, "F4");
+            assert_eq!(captured_key(0x52, false, false, true).unwrap().0, "KeyR");
+            assert!(captured_key(0x09, false, false, false).is_none());
+            assert!(captured_key(0x43, false, true, false).is_none());
+        }
     }
 
     pub fn ensure_started(app: AppHandle) {
@@ -2124,7 +2196,7 @@ mod viewer_kbd_hook {
         if n_code >= 0 && GRAB_ACTIVE.load(Ordering::Acquire) {
             let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
             // Never intercept injected keys (LLKHF_INJECTED = 0x10)
-            if (kb.flags.0 & 0x10) == 0 && (kb.vkCode == 0x5B || kb.vkCode == 0x5C) {
+            if (kb.flags.0 & 0x10) == 0 {
                 let fg = GetForegroundWindow();
                 let mut fg_pid: u32 = 0;
                 if !fg.is_invalid() {
@@ -2135,17 +2207,33 @@ mod viewer_kbd_hook {
                     let is_down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
                     let is_up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
                     if is_down || is_up {
-                        let code = if kb.vkCode == 0x5B {
-                            "MetaLeft"
-                        } else {
-                            "MetaRight"
+                        let alt = (kb.flags.0 & 0x20) != 0 || GetAsyncKeyState(0x12) < 0;
+                        let ctrl = GetAsyncKeyState(0x11) < 0;
+                        // On key-up the modifier may already be released, so match
+                        // the original key-down's recorded suppression as well.
+                        let Some(held) = SUPPRESSED.get(kb.vkCode as usize) else {
+                            return CallNextHookEx(None, n_code, w_param, l_param);
                         };
+                        let meta = SUPPRESSED[0x5B].load(Ordering::Acquire)
+                            || SUPPRESSED[0x5C].load(Ordering::Acquire);
+                        let Some((code, key)) = captured_key(kb.vkCode, true, true, true) else {
+                            return CallNextHookEx(None, n_code, w_param, l_param);
+                        };
+                        let should_capture = if is_down {
+                            captured_key(kb.vkCode, alt, ctrl, meta).is_some()
+                        } else {
+                            held.load(Ordering::Acquire)
+                        };
+                        if !should_capture {
+                            return CallNextHookEx(None, n_code, w_param, l_param);
+                        }
+                        held.store(is_down, Ordering::Release);
                         if let Some(app) = APP_HANDLE.get() {
                             let _ = app.emit(
                                 "viewer-system-key",
                                 SystemKeyPayload {
                                     code,
-                                    key: "Meta",
+                                    key,
                                     pressed: is_down,
                                 },
                             );
