@@ -2405,7 +2405,7 @@ fn write_download_chunk(
             let path_str = clip_target.to_string_lossy().to_string();
             #[cfg(not(target_os = "android"))]
             if copy_to_clipboard {
-                if safe_rel == "remote-clipboard-image.bmp" {
+                if safe_rel == std::path::Path::new("remote-clipboard-image.bmp") {
                     if let Ok(bmp_bytes) = fs::read(&clip_target) {
                         let _ = remoteconnect_agent::clipboard::set_local_desktop_clipboard_bitmap(
                             &bmp_bytes,
