@@ -1959,7 +1959,7 @@ export function RemoteViewer({
       return;
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyV") {
+    if (!isDesktopTauri && (e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyV") {
       if (remoteCopiedFiles.length > 0 && permissions.allow_file_transfer) {
         e.preventDefault();
         remoteCopiedFiles.forEach((f) =>
@@ -3387,7 +3387,7 @@ export function RemoteViewer({
           </div>
         </div>
 
-        {remoteCopiedFiles.length > 0 && permissions.allow_file_transfer && (
+        {!isDesktopTauri && remoteCopiedFiles.length > 0 && permissions.allow_file_transfer && (
           <div className="clipboard-float-bar">
             <span>
               Copiado en el equipo remoto:{" "}
