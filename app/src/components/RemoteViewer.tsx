@@ -161,6 +161,9 @@ export function RemoteViewer({
     typeof window !== "undefined" &&
     (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       window.matchMedia?.("(pointer: coarse)").matches);
+  // A Windows touchscreen can report a coarse pointer but still has a desktop
+  // clipboard and keyboard. Do not treat it as Android for file synchronization.
+  const isDesktopTauri = isTauriEnv() && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
   const [touchMode, setTouchMode] = useState<"touch" | "cursor">(
     isTouchDevice ? "cursor" : "touch"
@@ -562,8 +565,7 @@ export function RemoteViewer({
         setRemoteCopiedFiles(files);
         // Download all copied roots and restore the entire selection on the local clipboard.
         if (
-          isTauriEnv() &&
-          !isTouchDevice &&
+          isDesktopTauri &&
           files.length > 0 &&
           permissionsRef.current.allow_file_transfer
         ) {
@@ -1839,7 +1841,7 @@ export function RemoteViewer({
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && !e.shiftKey) {
       // On Tauri desktop, intercept Ctrl+V BEFORE WebView2 opens the Windows clipboard,
       // implementing true bidirectional "last-copied wins" for files, images, and text!
-      if (isTauriEnv() && !isTouchDevice && permissions.allow_clipboard) {
+      if (isDesktopTauri && permissions.allow_clipboard) {
         e.preventDefault();
         pasteHandledAtRef.current = performance.now();
         void (async () => {

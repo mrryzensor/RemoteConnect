@@ -2834,6 +2834,11 @@ fn send_wake_on_lan(mac: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|arg| arg == "--clipboard-helper") {
+        remoteconnect_agent::clipboard_bridge::run_helper();
+        return;
+    }
     let _ = tracing_subscriber::fmt::try_init();
 
     // Parse Windows Service / Headless SYSTEM Agent CLI modes before single-instance / GUI

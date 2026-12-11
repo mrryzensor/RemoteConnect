@@ -49,6 +49,11 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    if std::env::args().any(|arg| arg == "--clipboard-helper") {
+        remoteconnect_agent::clipboard_bridge::run_helper();
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

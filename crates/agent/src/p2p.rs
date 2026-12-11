@@ -183,9 +183,10 @@ mod ice_tests {
         let host_e2e = Arc::new(host_key.derive_session(&viewer_public, session_id).unwrap());
         let viewer_e2e = viewer_key.derive_session(&host_public, session_id).unwrap();
         let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        let (host_control_tx, mut host_control_rx) = mpsc::unbounded_channel();
         let host = P2pManager::spawn(
             session_id.into(), host_e2e, ws_tx, vec![], TurnOverrides::default(),
-            |_| {}, || {}, |_| {}, |_, _| {},
+            move |msg| { let _ = host_control_tx.send(msg); }, || {}, |_| {}, |_, _| {},
         );
         let api = APIBuilder::new().with_setting_engine(build_vpn_setting_engine()).build();
         let pc = Arc::new(api.new_peer_connection(RTCConfiguration::default()).await.unwrap());
@@ -199,6 +200,11 @@ mod ice_tests {
             })
         }));
         let channel = pc.create_data_channel("control", None).await.unwrap();
+        let (viewer_control_tx, mut viewer_control_rx) = mpsc::unbounded_channel();
+        channel.on_message(Box::new(move |message| {
+            let tx = viewer_control_tx.clone();
+            Box::pin(async move { let _ = tx.send(message.data); })
+        }));
         let (opened_tx, mut opened_rx) = mpsc::unbounded_channel();
         channel.on_open(Box::new(move || {
             let tx = opened_tx.clone();
@@ -239,6 +245,27 @@ mod ice_tests {
             }
         }).await.expect("direct ICE connection timed out");
         assert_eq!(channel.ready_state(), RTCDataChannelState::Open);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.control_ready.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("host control channel did not open");
+        let copied_files = SessionMessage::ClipboardFilesAvailable {
+            files: vec![remoteconnect_protocol::ClipboardFileInfo {
+                name: "sample.txt".into(), path: "C:\\sample.txt".into(), size: 5, is_dir: false,
+            }],
+        };
+        assert!(host.send_control_ordered(&copied_files).await);
+        let notice = tokio::time::timeout(Duration::from_secs(5), viewer_control_rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(serde_json::from_slice::<SessionMessage>(&notice).unwrap(), SessionMessage::ClipboardFilesAvailable { files } if files.len() == 1));
+        let paste = SessionMessage::ClipboardFilePaste {
+            transfer_id: "test".into(), file_name: "sample.txt".into(), offset: 0,
+            total_size: 5, data: "aGVsbG8=".into(), is_last: true,
+            paste_after_receive: true, is_dir: false, clipboard_root: None, clipboard_roots: vec![],
+        };
+        channel.send_text(serde_json::to_string(&paste).unwrap()).await.unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(5), host_control_rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(received, SessionMessage::ClipboardFilePaste { file_name, data, .. } if file_name == "sample.txt" && data == "aGVsbG8="));
         pc.close().await.unwrap();
         host.close();
     }

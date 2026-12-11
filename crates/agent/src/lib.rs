@@ -3,6 +3,8 @@ pub mod backstage;
 pub mod capture;
 pub mod clipboard;
 #[cfg(target_os = "windows")]
+pub mod clipboard_bridge;
+#[cfg(target_os = "windows")]
 mod win_dxgi;
 #[cfg(target_os = "windows")]
 mod win_gdi;
@@ -1208,6 +1210,8 @@ fn start_session(
 
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(450));
+            let mut empty_seq = 0;
+            let mut empty_attempts = 0u8;
             loop {
                 tokio::select! {
                     _ = &mut stop_rx => break,
@@ -1221,6 +1225,13 @@ fn start_session(
                             let cur_seq = get_clipboard_seq_num();
                             if cur_seq != 0 && cur_seq == prev_seq {
                                 return (cur_seq, false, Vec::new(), None, None);
+                            }
+                            #[cfg(target_os = "windows")]
+                            if let Some(snapshot) = crate::clipboard_bridge::snapshot(allow_files) {
+                                use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                                let files = crate::clipboard::clipboard_files_from_paths(snapshot.paths);
+                                let bmp = snapshot.bitmap_b64.and_then(|data| B64.decode(data).ok());
+                                return (cur_seq, true, files, snapshot.text, bmp);
                             }
                             let files = if allow_files {
                                 get_clipboard_files()
@@ -1248,8 +1259,15 @@ fn start_session(
                         }
                         // A locked clipboard may temporarily return no formats. Retry
                         // on the next tick instead of marking that copy as processed.
-                        if cur_seq != 0 && (!files.is_empty() || text_opt.is_some() || bmp_opt.is_some()) {
-                            last_cb_seq.store(cur_seq, Ordering::Release);
+                        if cur_seq != 0 {
+                            if !files.is_empty() || text_opt.is_some() || bmp_opt.is_some() {
+                                last_cb_seq.store(cur_seq, Ordering::Release);
+                                empty_attempts = 0;
+                            } else {
+                                if empty_seq != cur_seq { empty_seq = cur_seq; empty_attempts = 0; }
+                                empty_attempts = empty_attempts.saturating_add(1);
+                                if empty_attempts >= 3 { last_cb_seq.store(cur_seq, Ordering::Release); }
+                            }
                         }
                         if allow_files && !files.is_empty() {
                             let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();

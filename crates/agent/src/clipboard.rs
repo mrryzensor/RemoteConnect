@@ -42,6 +42,7 @@ pub fn get_clipboard_text() -> Option<String> {
 #[cfg(target_os = "windows")]
 pub fn set_clipboard_text(text: &str) -> bool {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    if let Some(ok) = crate::clipboard_bridge::set_text(text) { return ok; }
     use clipboard_win::{formats, set_clipboard};
     set_clipboard(formats::Unicode, text).is_ok()
 }
@@ -103,8 +104,11 @@ pub fn get_clipboard_file_paths() -> Vec<String> {
 /// Read file and folder entries currently copied on the OS clipboard (Ctrl+C in Windows Explorer).
 #[cfg(target_os = "windows")]
 pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
-    let paths = get_clipboard_file_paths();
+    clipboard_files_from_paths(get_clipboard_file_paths())
+}
 
+#[cfg(target_os = "windows")]
+pub fn clipboard_files_from_paths(paths: Vec<String>) -> Vec<ClipboardFileInfo> {
     paths
         .into_iter()
         .filter_map(|p| {
@@ -131,6 +135,7 @@ pub fn get_clipboard_files() -> Vec<ClipboardFileInfo> {
 #[cfg(target_os = "windows")]
 pub fn set_clipboard_files(paths: &[String]) -> bool {
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    if let Some(ok) = crate::clipboard_bridge::set_files(paths) { return ok; }
     set_local_desktop_clipboard_files(paths)
 }
 
@@ -220,6 +225,7 @@ pub fn set_clipboard_bitmap(bmp_bytes: &[u8]) -> bool {
         return false;
     }
     let _ = crate::win_gdi::sync_thread_to_input_desktop();
+    if let Some(ok) = crate::clipboard_bridge::set_bitmap(bmp_bytes) { return ok; }
     use clipboard_win::raw;
     with_clipboard_owner(|| raw::set_bitmap_with(bmp_bytes, clipboard_win::options::DoClear).is_ok())
 }
