@@ -2071,7 +2071,7 @@ fn update_server_settings(
 mod viewer_kbd_hook {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        mpsc, Mutex, OnceLock,
     };
     use tauri::{AppHandle, Emitter};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -2084,8 +2084,9 @@ mod viewer_kbd_hook {
     };
 
     static GRAB_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+    static KEY_EVENTS: OnceLock<mpsc::Sender<SystemKeyPayload>> = OnceLock::new();
     static STARTED: AtomicBool = AtomicBool::new(false);
+    static START_LOCK: Mutex<()> = Mutex::new(());
     // Remember suppressed key-downs so their releases are also suppressed even
     // when the user releases Alt or Ctrl first.
     static SUPPRESSED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
@@ -2095,6 +2096,8 @@ mod viewer_kbd_hook {
         code: &'static str,
         key: &'static str,
         pressed: bool,
+        alt: bool,
+        ctrl: bool,
     }
 
     pub fn set_grab(active: bool) {
@@ -2154,7 +2157,9 @@ mod viewer_kbd_hook {
 
     #[cfg(test)]
     mod tests {
-        use super::captured_key;
+        use super::{captured_key, ll_kbd_proc};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL};
 
         #[test]
         fn captures_system_shortcuts_without_stealing_ordinary_keys() {
@@ -2167,25 +2172,54 @@ mod viewer_kbd_hook {
             assert!(captured_key(0x09, false, false, false).is_none());
             assert!(captured_key(0x43, false, true, false).is_none());
         }
+
+        #[test]
+        fn windows_accepts_keyboard_hook_installation() {
+            unsafe {
+                let module = GetModuleHandleW(None).ok().map(Into::into);
+                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd_proc), module, 0)
+                    .expect("Windows rejected the keyboard hook");
+                UnhookWindowsHookEx(hook).expect("could not remove test hook");
+            }
+        }
     }
 
-    pub fn ensure_started(app: AppHandle) {
-        let _ = APP_HANDLE.set(app);
+    pub fn ensure_started(app: AppHandle) -> Result<(), String> {
+        let _start_guard = START_LOCK.lock().map_err(|_| "No se pudo iniciar el teclado remoto".to_string())?;
+        KEY_EVENTS.get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<SystemKeyPayload>();
+            std::thread::spawn(move || {
+                while let Ok(payload) = receiver.recv() {
+                    let _ = app.emit("viewer-system-key", payload);
+                }
+            });
+            sender
+        });
         if STARTED.swap(true, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
-        std::thread::spawn(|| unsafe {
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || unsafe {
             let hmod = GetModuleHandleW(None).ok().map(Into::into);
-            let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd_proc), hmod, 0) else {
-                STARTED.store(false, Ordering::SeqCst);
-                return;
+            let _hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_kbd_proc), hmod, 0) {
+                Ok(hook) => hook,
+                Err(error) => {
+                    STARTED.store(false, Ordering::SeqCst);
+                    let _ = started_tx.send(Err(error.to_string()));
+                    return;
+                }
             };
+            let _ = started_tx.send(Ok(()));
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            GRAB_ACTIVE.store(false, Ordering::Release);
+            STARTED.store(false, Ordering::Release);
         });
+        started_rx.recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| "No se pudo iniciar la captura de teclado de Windows".to_string())?
     }
 
     unsafe extern "system" fn ll_kbd_proc(
@@ -2228,15 +2262,14 @@ mod viewer_kbd_hook {
                             return CallNextHookEx(None, n_code, w_param, l_param);
                         }
                         held.store(is_down, Ordering::Release);
-                        if let Some(app) = APP_HANDLE.get() {
-                            let _ = app.emit(
-                                "viewer-system-key",
-                                SystemKeyPayload {
-                                    code,
-                                    key,
-                                    pressed: is_down,
-                                },
-                            );
+                        if let Some(events) = KEY_EVENTS.get() {
+                            let _ = events.send(SystemKeyPayload {
+                                code,
+                                key,
+                                pressed: is_down,
+                                alt,
+                                ctrl,
+                            });
                         }
                         return LRESULT(1);
                     }
@@ -2248,17 +2281,19 @@ mod viewer_kbd_hook {
 }
 
 #[tauri::command]
-fn set_viewer_keyboard_grab(app: AppHandle, active: bool) {
+fn set_viewer_keyboard_grab(app: AppHandle, active: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         if active {
-            viewer_kbd_hook::ensure_started(app);
+            viewer_kbd_hook::ensure_started(app)?;
         }
         viewer_kbd_hook::set_grab(active);
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, active);
+        Ok(())
     }
 }
 

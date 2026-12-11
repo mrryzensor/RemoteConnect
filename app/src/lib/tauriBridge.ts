@@ -559,20 +559,22 @@ export async function closeLocalFileReader(absPath: string): Promise<void> {
   }
 }
 
-export async function setViewerKeyboardGrab(active: boolean): Promise<void> {
-  if (!isTauriEnv()) return;
+export async function setViewerKeyboardGrab(active: boolean): Promise<boolean> {
+  if (!isTauriEnv()) return false;
   try {
     await invoke("set_viewer_keyboard_grab", { active });
-  } catch {
-    // ignore on non-Windows / unsupported
+    return true;
+  } catch (error) {
+    console.warn("No se pudo cambiar la captura de teclado:", error);
+    return false;
   }
 }
 
 export async function onViewerSystemKey(
-  cb: (ev: { code: string; key: string; pressed: boolean }) => void
+  cb: (ev: { code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean }) => void
 ): Promise<UnlistenFn> {
   if (!isTauriEnv()) return () => {};
-  return listen<{ code: string; key: string; pressed: boolean }>(
+  return listen<{ code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean }>(
     "viewer-system-key",
     (event) => cb(event.payload)
   );

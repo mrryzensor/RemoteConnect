@@ -281,6 +281,7 @@ export function RemoteViewer({
     "connecting" | "waiting_approval" | "connected" | "disconnected"
   >("connecting");
   const [stageFocused, setStageFocused] = useState(false);
+  const [localEditableFocused, setLocalEditableFocused] = useState(false);
   const hookMetaHeldRef = useRef(false);
   const statusRef = useRef(status);
   statusRef.current = status;
@@ -1730,6 +1731,17 @@ export function RemoteViewer({
     );
   };
 
+  useEffect(() => {
+    const update = () => setLocalEditableFocused(isEditableTarget(document.activeElement));
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
+    update();
+    return () => {
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
+    };
+  }, []);
+
   // Track modifier keys currently pressed on the remote PC so losing window focus (e.g. pressing
   // Windows key or Alt+Tab) NEVER leaves Meta/Ctrl/Alt/Shift stuck down on the remote host!
   const remoteHeldModsRef = useRef<{
@@ -1789,26 +1801,57 @@ export function RemoteViewer({
     !showFiles &&
     !showBackstage &&
     !chatOpen &&
-    isDesktopTauri &&
-    stageFocused;
+    !showSettings &&
+    !localEditableFocused &&
+    isDesktopTauri;
 
   useEffect(() => {
     if (!isDesktopTauri || !canGrabSystemKeys) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    void onViewerSystemKey(({ code, key, pressed }) => {
+    void onViewerSystemKey(({ code, key, pressed, alt, ctrl }) => {
       if (isEditableTarget(document.activeElement)) return;
       if (code === "MetaLeft" || code === "MetaRight") {
         hookMetaHeldRef.current = pressed;
         remoteHeldModsRef.current.meta = pressed;
       }
+      // Hook events and browser modifier events travel through separate queues.
+      // Reassert the modifiers before system shortcuts to preserve their order.
+      const shortcut = ["Tab", "Escape", "Space", "F4", "PrintScreen"].includes(code);
+      if (shortcut && pressed) {
+        if (ctrl) {
+          clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
+          remoteHeldModsRef.current.ctrl = true;
+        }
+        if (alt) {
+          clientRef.current?.sendKeyEvent("AltLeft", "Alt", true);
+          remoteHeldModsRef.current.alt = true;
+        }
+      }
       clientRef.current?.sendKeyEvent(code, key, pressed);
+      if (shortcut && !pressed) {
+        if (!ctrl && remoteHeldModsRef.current.ctrl) {
+          clientRef.current?.sendKeyEvent("ControlLeft", "Control", false);
+          remoteHeldModsRef.current.ctrl = false;
+        }
+        if (!alt && remoteHeldModsRef.current.alt) {
+          clientRef.current?.sendKeyEvent("AltLeft", "Alt", false);
+          remoteHeldModsRef.current.alt = false;
+        }
+      }
     }).then((fn) => {
       if (disposed) fn();
       else {
         unlisten = fn;
-        void setViewerKeyboardGrab(true);
+        void setViewerKeyboardGrab(true).then((ok) => {
+          if (!ok && !disposed) {
+            flashToast("No se pudo activar la captura de teclas del sistema");
+          }
+        });
       }
+    }).catch((error) => {
+      console.warn("No se pudo escuchar el teclado remoto:", error);
+      if (!disposed) flashToast("No se pudo activar la captura de teclas del sistema");
     });
     return () => {
       disposed = true;
