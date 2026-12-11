@@ -1065,7 +1065,7 @@ export function SettingsModal({
                 <div>
                   <strong>Forzar modo Relay TURN</strong>
                   <div className="toggle-desc">
-                    Omite intentos directos y conecta directo por TURN (útil en VPNs corporativas)
+                    Usa el servidor TURN para transmitir la sesión. Desactivado: solo conexión directa, sin tráfico de sesión por el servidor.
                   </div>
                 </div>
                 <span className="switch">

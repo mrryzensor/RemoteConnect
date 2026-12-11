@@ -299,7 +299,7 @@ export function RemoteViewer({
   const [liveFps, setLiveFps] = useState(0);
   const [liveKbps, setLiveKbps] = useState(0);
   const [rttMs, setRttMs] = useState<number | null>(null);
-  const [transportMode, setTransportMode] = useState<"p2p" | "connecting">("connecting");
+  const [transportMode, setTransportMode] = useState<"p2p" | "relay" | "unknown" | "connecting">("connecting");
   const [isLanP2p, setIsLanP2p] = useState(false);
   const userAdjustedQualityRef = useRef(false);
   const [audioMuted, setAudioMuted] = useState(effectivePrefs.mute_audio_on_connect);
@@ -530,6 +530,8 @@ export function RemoteViewer({
           flashToast("Red local (LAN) detectada — 60 FPS fluido (8 Mbps) activado");
         } else if (mode === "p2p" && !lan) {
           flashToast("Conexión directa P2P activa (latencia mínima)");
+        } else if (mode === "relay") {
+          flashToast("Conexión mediante servidor TURN");
         }
       },
       onMetrics: (m) => {
@@ -2800,7 +2802,7 @@ export function RemoteViewer({
               ? isLanP2p
                 ? "P2P LAN"
                 : "P2P Directo"
-              : "Conectando P2P..."}
+              : transportMode === "relay" ? "TURN Relay" : transportMode === "unknown" ? "Ruta no verificada" : "Conectando P2P..."}
           </span>
           <span className="viewer-badge">
             <Lock size={11} />

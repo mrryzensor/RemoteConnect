@@ -72,8 +72,6 @@ pub fn build_rtc_config(
         ..Default::default()
     }];
 
-    let mut has_turn_relay = false;
-
     let mut push_entry = |urls: &[String], user: Option<&str>, cred: Option<&str>| {
         let mut stun_urls = Vec::new();
         let mut turn_udp_urls = Vec::new();
@@ -103,8 +101,9 @@ pub fn build_rtc_config(
         }
         let u_trim = user.map(str::trim).unwrap_or("");
         let c_trim = cred.map(str::trim).unwrap_or("");
-        if !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
-            has_turn_relay = true;
+        // TURN carries session traffic through the server. Use it only when the
+        // user explicitly opts in; the default is a direct-only connection.
+        if overrides.force_relay && !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
             servers.push(RTCIceServer {
                 urls: turn_udp_urls,
                 username: u_trim.to_string(),
@@ -138,7 +137,7 @@ pub fn build_rtc_config(
 
     RTCConfiguration {
         ice_servers: servers,
-        ice_transport_policy: if overrides.force_relay && has_turn_relay {
+        ice_transport_policy: if overrides.force_relay {
             RTCIceTransportPolicy::Relay
         } else {
             RTCIceTransportPolicy::All
@@ -147,11 +146,43 @@ pub fn build_rtc_config(
     }
 }
 
+#[cfg(test)]
+mod ice_tests {
+    use super::*;
+
+    fn turn_server() -> IceServerConfig {
+        IceServerConfig {
+            urls: vec!["turn:127.0.0.1:3478".into()],
+            username: Some("user".into()),
+            credential: Some("password".into()),
+        }
+    }
+
+    #[test]
+    fn relay_requires_explicit_opt_in() {
+        let direct = build_rtc_config(&[turn_server()], &TurnOverrides::default());
+        assert_eq!(direct.ice_transport_policy, RTCIceTransportPolicy::All);
+        assert!(!direct.ice_servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn:")));
+
+        let relay = build_rtc_config(&[turn_server()], &TurnOverrides {
+            force_relay: true,
+            ..Default::default()
+        });
+        assert_eq!(relay.ice_transport_policy, RTCIceTransportPolicy::Relay);
+        assert!(relay.ice_servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn:")));
+    }
+}
+
 /// Safe chunk payload size for SCTP DataChannels over Internet UDP (lowers retransmit stalls).
 const P2P_CHUNK_SIZE: usize = 16 * 1024;
 /// Tight SCTP send buffer ceiling so queues never accumulate multi-frame latency!
 const P2P_MAX_BUFFERED_BYTES: usize = 192 * 1024;
 const P2P_RESUME_BUFFERED_BYTES: usize = 64 * 1024;
+
+enum IceSignal {
+    Offer(String),
+    Candidate(RTCIceCandidateInit),
+}
 
 /// Binary packet tags on the unordered/unreliable `"input"` DataChannel.
 pub const INPUT_PKT_MOUSE_MOVE: u8 = 0x10;
@@ -163,6 +194,7 @@ pub struct P2pManager {
     ws_out_tx: mpsc::UnboundedSender<WsMessage>,
     ice_servers: Vec<IceServerConfig>,
     turn_overrides: TurnOverrides,
+    signal_tx: mpsc::UnboundedSender<IceSignal>,
     pc: Arc<Mutex<Option<Arc<RTCPeerConnection>>>>,
     pending_candidates: Arc<Mutex<Vec<RTCIceCandidateInit>>>,
     remote_desc_set: Arc<AtomicBool>,
@@ -199,6 +231,7 @@ impl P2pManager {
         M: Fn(f64, f64) + Send + Sync + 'static,
     {
         let (media_tx, mut media_rx) = mpsc::channel::<Vec<u8>>(2);
+        let (signal_tx, mut signal_rx) = mpsc::unbounded_channel();
         let media_dc_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
         let control_dc_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
         let media_ready = Arc::new(AtomicBool::new(false));
@@ -296,12 +329,13 @@ impl P2pManager {
             });
         }
 
-        Arc::new(Self {
+        let manager = Arc::new(Self {
             session_id,
             e2e,
             ws_out_tx,
             ice_servers,
             turn_overrides,
+            signal_tx,
             pc: pc_slot,
             pending_candidates,
             remote_desc_set,
@@ -315,7 +349,34 @@ impl P2pManager {
             on_media_ready: Arc::new(on_media_ready),
             on_media_msg: Arc::new(on_media_msg),
             on_fast_mouse_move: Arc::new(on_fast_mouse_move),
-        })
+        });
+        // Process signaling in the order received. Spawning an independent task for
+        // every offer and candidate can attach fast LAN candidates to an old peer.
+        let weak_manager = Arc::downgrade(&manager);
+        tokio::spawn(async move {
+            while let Some(signal) = signal_rx.recv().await {
+                let Some(mgr) = weak_manager.upgrade() else { break };
+                match signal {
+                    IceSignal::Offer(sdp) => {
+                        if let Err(e) = mgr.handle_offer_inner(sdp).await {
+                            warn!("WebRTC P2P offer handling failed: {}", e);
+                        }
+                    }
+                    IceSignal::Candidate(init) => {
+                        if !mgr.remote_desc_set.load(Ordering::Acquire) {
+                            mgr.pending_candidates.lock().await.push(init);
+                        } else if let Some(pc) = mgr.pc.lock().await.clone() {
+                            tokio::spawn(async move {
+                                if let Err(e) = pc.add_ice_candidate(init).await {
+                                    warn!("Could not add remote ICE candidate: {}", e);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        manager
     }
     #[inline]
     pub fn is_media_ready(&self) -> bool {
@@ -395,12 +456,7 @@ impl P2pManager {
 
     /// Process an incoming WebRTC SDP offer from the viewer and send back an SDP answer.
     pub fn handle_offer(self: &Arc<Self>, sdp: String) {
-        let mgr = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = mgr.handle_offer_inner(sdp).await {
-                warn!("WebRTC P2P offer handling failed: {}", e);
-            }
-        });
+        let _ = self.signal_tx.send(IceSignal::Offer(sdp));
     }
 
     async fn handle_offer_inner(self: &Arc<Self>, sdp: String) -> anyhow::Result<()> {
@@ -706,25 +762,13 @@ impl P2pManager {
         sdp_mid: Option<String>,
         sdp_mline_index: Option<u16>,
     ) {
-        let mgr = self.clone();
-        tokio::spawn(async move {
-            let init = RTCIceCandidateInit {
+        let init = RTCIceCandidateInit {
                 candidate,
                 sdp_mid,
                 sdp_mline_index,
                 username_fragment: None,
-            };
-            {
-                let mut pending = mgr.pending_candidates.lock().await;
-                if !mgr.remote_desc_set.load(Ordering::Acquire) {
-                    pending.push(init);
-                    return;
-                }
-            }
-            if let Some(pc) = mgr.pc.lock().await.clone() {
-                let _ = pc.add_ice_candidate(init).await;
-            }
-        });
+        };
+        let _ = self.signal_tx.send(IceSignal::Candidate(init));
     }
 
     pub fn close(self: &Arc<Self>) {

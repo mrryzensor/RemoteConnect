@@ -42,7 +42,7 @@ export interface ViewerCallbacks {
   onVideoFrame: (frame: VideoFrame) => void;
   onBitmapFrame?: (bitmap: ImageBitmap, width: number, height: number) => void;
   onDecoderError?: (message: string) => void;
-  onTransportChange?: (mode: "p2p" | "connecting", isLan?: boolean) => void;
+  onTransportChange?: (mode: "p2p" | "relay" | "unknown" | "connecting", isLan?: boolean) => void;
   onMetrics: (metrics: { rttMs?: number; bytesReceived?: number }) => void;
   onClipboard: (text: string) => void;
   onClipboardFiles: (files: ClipboardFileInfo[]) => void;
@@ -692,11 +692,13 @@ export class RemoteViewerClient {
       const cred = (credential ?? "").trim();
       if (turnUrls.length > 0 && user && cred) {
         hasTurn = true;
-        iceServers.push({
-          urls: turnUrls,
-          username: user,
-          credential: cred,
-        });
+        if (this.lastConnectParams?.forceTurnRelay) {
+          iceServers.push({
+            urls: turnUrls,
+            username: user,
+            credential: cred,
+          });
+        }
       }
     };
 
@@ -721,9 +723,10 @@ export class RemoteViewerClient {
       }
     }
 
-    const forceRelay =
-      hasTurn &&
-      (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 1);
+    const forceRelay = Boolean(this.lastConnectParams?.forceTurnRelay);
+    if (forceRelay && !hasTurn) {
+      throw new Error("TURN está activado pero no hay un servidor con credenciales válidas.");
+    }
 
     return {
       hasTurn,
@@ -835,7 +838,7 @@ export class RemoteViewerClient {
         ) {
           if (!wasConnected && this.p2pRetryCount < 3) {
             this.p2pRetryCount++;
-            const viaTurn = hasTurn && this.p2pRetryCount >= 2;
+            const viaTurn = hasTurn && Boolean(this.lastConnectParams?.forceTurnRelay);
             this.cb.onStatus(
               "connecting",
               viaTurn
@@ -847,7 +850,7 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "No se pudo establecer el túnel P2P/TURN. Verifica la red o credenciales TURN e intenta reconectar."
+                ? "No se pudo establecer el túnel directo. Revisa la red y el firewall; puedes activar TURN en Configuración si necesitas un intermediario."
                 : "No se pudo establecer el túnel P2P directo (el VPN o firewall puede bloquear UDP). Configura un servidor TURN en Configuración → Servidor y Red."
             );
           }
@@ -920,8 +923,7 @@ export class RemoteViewerClient {
           this.p2pDiagTimer = null;
         }
         this.p2pMediaOpenMs = performance.now();
-        this.cb.onTransportChange?.("p2p", false);
-        this.cb.onStatus("connected", "P2P Directo (DTLS/UDP) activo");
+        this.cb.onStatus("connected", "Conexión establecida; comprobando ruta...");
         this.requestKeyframe();
         // Fast anti-black-screen watchdog: if 0 frames render within 700ms, re-request keyframe;
         // if still 0 frames by 1700ms (e.g. wedged GPU hardware decoder), auto-switch to software!
@@ -1041,7 +1043,7 @@ export class RemoteViewerClient {
         ) {
           if (this.p2pRetryCount < 3) {
             this.p2pRetryCount++;
-            const viaTurn = hasTurn && this.p2pRetryCount >= 2;
+            const viaTurn = hasTurn && Boolean(this.lastConnectParams?.forceTurnRelay);
             this.cb.onStatus(
               "connecting",
               viaTurn
@@ -1054,7 +1056,7 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "Tiempo de espera agotado al establecer túnel P2P/TURN. Pulsa Reintentar."
+                ? "Tiempo de espera agotado al establecer el túnel. Revisa la red o activa TURN en Configuración."
                 : "Tiempo de espera agotado (si usas VPN o NAT estricto, configura un servidor TURN en Configuración → Servidor y Red)."
             );
           }
@@ -1063,6 +1065,7 @@ export class RemoteViewerClient {
     } catch (err) {
       console.warn("WebRTC P2P negotiation failed:", err);
       this.closeP2p();
+      this.cb.onStatus("disconnected", err instanceof Error ? err.message : "No se pudo iniciar la conexión P2P.");
     }
   }
 
@@ -1071,6 +1074,7 @@ export class RemoteViewerClient {
       const stats = await pc.getStats();
       const candidates = new Map<string, { type?: string; ip?: string }>();
       let selectedPair: { localCandidateId?: string; remoteCandidateId?: string } | null = null;
+      let selectedPairId: string | undefined;
 
       stats.forEach((report) => {
         if (report.type === "local-candidate" || report.type === "remote-candidate") {
@@ -1078,23 +1082,31 @@ export class RemoteViewerClient {
             type: report.candidateType as string | undefined,
             ip: (report.address || report.ip) as string | undefined,
           });
-        } else if (
-          report.type === "candidate-pair" &&
-          (report.nominated || report.state === "succeeded")
-        ) {
-          if (!selectedPair || report.nominated) {
-            selectedPair = {
-              localCandidateId: report.localCandidateId as string | undefined,
-              remoteCandidateId: report.remoteCandidateId as string | undefined,
-            };
-          }
+        } else if (report.type === "transport" && report.selectedCandidatePairId) {
+          selectedPairId = report.selectedCandidatePairId as string;
+        }
+      });
+      stats.forEach((report) => {
+        if (report.type === "candidate-pair" &&
+            (selectedPairId ? report.id === selectedPairId : report.nominated && report.state === "succeeded")) {
+          selectedPair = {
+            localCandidateId: report.localCandidateId as string | undefined,
+            remoteCandidateId: report.remoteCandidateId as string | undefined,
+          };
         }
       });
 
-      if (!selectedPair) return;
+      if (!selectedPair) {
+        if (this.rtcPc === pc && this.p2pMediaReady) this.cb.onTransportChange?.("unknown");
+        return;
+      }
       const pair = selectedPair as { localCandidateId?: string; remoteCandidateId?: string };
       const remote = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId) : undefined;
       const local = pair.localCandidateId ? candidates.get(pair.localCandidateId) : undefined;
+      if (!local?.type || !remote?.type) {
+        if (this.rtcPc === pc && this.p2pMediaReady) this.cb.onTransportChange?.("unknown");
+        return;
+      }
       const isRelay = remote?.type === "relay" || local?.type === "relay";
       const isPrivateIp = (ip?: string) => {
         if (!ip) return false;
@@ -1115,15 +1127,18 @@ export class RemoteViewerClient {
         ((remote?.type === "host" && local?.type === "host") || isPrivateIp(remote?.ip));
       if (this.rtcPc === pc && this.p2pMediaReady) {
         if (isRelay) {
-          this.cb.onTransportChange?.("p2p", false);
+          this.cb.onTransportChange?.("relay", false);
           this.cb.onStatus("connected", "Túnel TURN Relay (E2E) activo");
         } else if (isLan) {
           this.cb.onTransportChange?.("p2p", true);
           this.cb.onStatus("connected", "P2P Red Local (Ultra HD)");
+        } else {
+          this.cb.onTransportChange?.("p2p", false);
+          this.cb.onStatus("connected", "P2P directo (DTLS/UDP) activo");
         }
       }
     } catch {
-      // ignore stats errors on unsupported webviews
+      if (this.rtcPc === pc && this.p2pMediaReady) this.cb.onTransportChange?.("unknown");
     }
   }
 

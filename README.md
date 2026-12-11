@@ -16,6 +16,12 @@ Aplicación de escritorio remoto ultrarrápida y de código abierto estilo **Any
 
 ## Arquitectura
 
+Por defecto las sesiones usan únicamente conexiones directas WebRTC: el servidor
+participa en el registro y la señalización, pero no transporta el video ni el
+control. Si la red o el firewall impiden la conexión directa, se puede activar
+explícitamente «Forzar modo Relay TURN» en Configuración; en ese modo TURN sí
+transporta el tráfico de la sesión.
+
 - **`crates/protocol`** (`remoteconnect-protocol`): Mensajes de señalización, protocolo de sesión y cifrado E2E interoperable con WebCrypto.
 - **`crates/server`** (`remoteconnect-server`): Servidor de rendez-vous y relay ciego en Rust (`axum` + `tokio` + WebSockets).
 - **`crates/agent`** (`remoteconnect-agent`): Agente nativo en Rust (captura de pantalla, H.264, WebRTC P2P, control de mouse/teclado, audio/voz, portapapeles y transferencia de archivos). Puede correr standalone o embebido en Tauri.
