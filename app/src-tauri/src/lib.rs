@@ -3331,7 +3331,12 @@ pub fn run() {
         bg
     };
 
+    // Tao registers Raw Input by default on Windows. While a WebView is focused,
+    // that registration can prevent WH_KEYBOARD_LL callbacks from reaching our
+    // remote-viewer hook. Always removes Tao's raw-input registration on Windows;
+    // normal window and WebView keyboard/mouse events continue to work.
     let builder = tauri::Builder::default()
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .manage(DesktopState {
             config: Mutex::new(initial_cfg),
             agent: Mutex::new(None),
