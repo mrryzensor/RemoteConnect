@@ -1814,13 +1814,21 @@ export function RemoteViewer({
     let disposed = false;
     void onViewerSystemKey(({ code, key, pressed, alt, ctrl, shift }) => {
       if (isEditableTarget(document.activeElement)) return;
-      if (code === "MetaLeft" || code === "MetaRight") {
+      const isMeta = code === "MetaLeft" || code === "MetaRight";
+      const isCtrl = code === "ControlLeft" || code === "ControlRight";
+      const isShift = code === "ShiftLeft" || code === "ShiftRight";
+      const isAltLeft = code === "AltLeft";
+      const isAltRight = code === "AltRight";
+      if (isMeta) {
         hookMetaHeldRef.current = pressed;
         remoteHeldModsRef.current.meta = pressed;
-      }
+      } else if (isCtrl) remoteHeldModsRef.current.ctrl = pressed;
+      else if (isShift) remoteHeldModsRef.current.shift = pressed;
+      else if (isAltLeft) remoteHeldModsRef.current.alt = pressed;
+      else if (isAltRight) remoteHeldModsRef.current.altGr = pressed;
       // Hook events and browser modifier events travel through separate queues.
       // Reassert the modifiers before system shortcuts to preserve their order.
-      const shortcut = code !== "MetaLeft" && code !== "MetaRight";
+      const shortcut = !isMeta && !isCtrl && !isShift && !isAltLeft && !isAltRight;
       if (shortcut && pressed) {
         if (ctrl) {
           clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
@@ -1868,6 +1876,7 @@ export function RemoteViewer({
       disposed = true;
       void setViewerKeyboardGrab(false);
       unlisten?.();
+      releaseAllRemoteModifiers();
     };
   }, [canGrabSystemKeys, isDesktopTauri]);
 

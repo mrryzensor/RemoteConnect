@@ -2135,6 +2135,18 @@ mod viewer_kbd_hook {
         match vk {
             0x5B => Some(("MetaLeft", "Meta")),
             0x5C => Some(("MetaRight", "Meta")),
+            0xA0 if meta => Some(("ShiftLeft", "Shift")),
+            0xA1 if meta => Some(("ShiftRight", "Shift")),
+            0xA2 if meta => Some(("ControlLeft", "Control")),
+            0xA3 if meta => Some(("ControlRight", "Control")),
+            0xA4 if meta => Some(("AltLeft", "Alt")),
+            0xA5 if meta => Some(("AltRight", "AltGraph")),
+            0x60..=0x69 if meta => Some((["Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9"][(vk - 0x60) as usize], "")),
+            0x6A if meta => Some(("NumpadMultiply", "")),
+            0x6B if meta => Some(("NumpadAdd", "")),
+            0x6D if meta => Some(("NumpadSubtract", "")),
+            0x6E if meta => Some(("NumpadDecimal", "")),
+            0x6F if meta => Some(("NumpadDivide", "")),
             0x2C => Some(("PrintScreen", "PrintScreen")),
             0x09 if alt || meta => Some(("Tab", "Tab")),
             0x1B if alt || ctrl || meta => Some(("Escape", "Escape")),
@@ -2185,6 +2197,10 @@ mod viewer_kbd_hook {
             assert_eq!(captured_key(0x53, false, false, true).unwrap().0, "KeyS");
             assert_eq!(captured_key(0xBF, false, false, true).unwrap().0, "Slash");
             assert_eq!(captured_key(0x87, false, false, true).unwrap().0, "F24");
+            assert_eq!(captured_key(0xA0, false, false, true).unwrap().0, "ShiftLeft");
+            assert_eq!(captured_key(0xA3, false, false, true).unwrap().0, "ControlRight");
+            assert_eq!(captured_key(0x61, false, false, true).unwrap().0, "Numpad1");
+            assert!(captured_key(0xA0, false, false, false).is_none());
             assert!(captured_key(0x09, false, false, false).is_none());
             assert!(captured_key(0x43, false, true, false).is_none());
         }
@@ -2257,9 +2273,17 @@ mod viewer_kbd_hook {
                     let is_down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
                     let is_up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
                     if is_down || is_up {
-                        let alt = (kb.flags.0 & 0x20) != 0 || GetAsyncKeyState(0x12) < 0;
-                        let ctrl = GetAsyncKeyState(0x11) < 0;
-                        let shift = GetAsyncKeyState(0x10) < 0;
+                        // Suppressed modifiers never update Windows' asynchronous key state.
+                        // Include our own state when forwarding Win+Shift/Ctrl/Alt shortcuts.
+                        let alt = (kb.flags.0 & 0x20) != 0 || GetAsyncKeyState(0x12) < 0
+                            || SUPPRESSED[0xA4].load(Ordering::Acquire)
+                            || SUPPRESSED[0xA5].load(Ordering::Acquire);
+                        let ctrl = GetAsyncKeyState(0x11) < 0
+                            || SUPPRESSED[0xA2].load(Ordering::Acquire)
+                            || SUPPRESSED[0xA3].load(Ordering::Acquire);
+                        let shift = GetAsyncKeyState(0x10) < 0
+                            || SUPPRESSED[0xA0].load(Ordering::Acquire)
+                            || SUPPRESSED[0xA1].load(Ordering::Acquire);
                         // On key-up the modifier may already be released, so match
                         // the original key-down's recorded suppression as well.
                         let Some(held) = SUPPRESSED.get(kb.vkCode as usize) else {

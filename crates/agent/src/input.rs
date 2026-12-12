@@ -373,6 +373,19 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
                         return Some(Key::Other(b as u32));
                     }
                 }
+                let numpad_vk = match code {
+                    "Numpad0" => Some(0x60), "Numpad1" => Some(0x61),
+                    "Numpad2" => Some(0x62), "Numpad3" => Some(0x63),
+                    "Numpad4" => Some(0x64), "Numpad5" => Some(0x65),
+                    "Numpad6" => Some(0x66), "Numpad7" => Some(0x67),
+                    "Numpad8" => Some(0x68), "Numpad9" => Some(0x69),
+                    "NumpadMultiply" => Some(0x6A), "NumpadAdd" => Some(0x6B),
+                    "NumpadSubtract" => Some(0x6D), "NumpadDecimal" => Some(0x6E),
+                    "NumpadDivide" => Some(0x6F), _ => None,
+                };
+                if let Some(vk) = numpad_vk {
+                    return Some(Key::Other(vk));
+                }
                 // Map OEM punctuation keys to Windows Virtual Keys for Ctrl/Win shortcuts
                 // (e.g. Ctrl+/, Ctrl+-, Ctrl+=, Win+.)
                 let oem_vk = match code {
