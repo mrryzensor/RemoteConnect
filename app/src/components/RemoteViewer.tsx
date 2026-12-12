@@ -1805,13 +1805,14 @@ export function RemoteViewer({
     !chatOpen &&
     !showSettings &&
     !localEditableFocused &&
+    stageFocused &&
     isDesktopTauri;
 
   useEffect(() => {
     if (!isDesktopTauri || !canGrabSystemKeys) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    void onViewerSystemKey(({ code, key, pressed, alt, ctrl }) => {
+    void onViewerSystemKey(({ code, key, pressed, alt, ctrl, shift }) => {
       if (isEditableTarget(document.activeElement)) return;
       if (code === "MetaLeft" || code === "MetaRight") {
         hookMetaHeldRef.current = pressed;
@@ -1819,7 +1820,7 @@ export function RemoteViewer({
       }
       // Hook events and browser modifier events travel through separate queues.
       // Reassert the modifiers before system shortcuts to preserve their order.
-      const shortcut = ["Tab", "Escape", "Space", "F4", "PrintScreen"].includes(code);
+      const shortcut = code !== "MetaLeft" && code !== "MetaRight";
       if (shortcut && pressed) {
         if (ctrl) {
           clientRef.current?.sendKeyEvent("ControlLeft", "Control", true);
@@ -1828,6 +1829,10 @@ export function RemoteViewer({
         if (alt) {
           clientRef.current?.sendKeyEvent("AltLeft", "Alt", true);
           remoteHeldModsRef.current.alt = true;
+        }
+        if (shift) {
+          clientRef.current?.sendKeyEvent("ShiftLeft", "Shift", true);
+          remoteHeldModsRef.current.shift = true;
         }
       }
       clientRef.current?.sendKeyEvent(code, key, pressed);
@@ -1839,6 +1844,10 @@ export function RemoteViewer({
         if (!alt && remoteHeldModsRef.current.alt) {
           clientRef.current?.sendKeyEvent("AltLeft", "Alt", false);
           remoteHeldModsRef.current.alt = false;
+        }
+        if (!shift && remoteHeldModsRef.current.shift) {
+          clientRef.current?.sendKeyEvent("ShiftLeft", "Shift", false);
+          remoteHeldModsRef.current.shift = false;
         }
       }
     }).then((fn) => {

@@ -2098,6 +2098,7 @@ mod viewer_kbd_hook {
         pressed: bool,
         alt: bool,
         ctrl: bool,
+        shift: bool,
     }
 
     pub fn set_grab(active: bool) {
@@ -2120,14 +2121,14 @@ mod viewer_kbd_hook {
         const DIGITS: [&str; 10] = [
             "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9",
         ];
-        const FUNCTION_KEYS: [&str; 12] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+        const FUNCTION_KEYS: [&str; 24] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"];
         if meta && (0x41..=0x5A).contains(&vk) {
             return Some((LETTERS[(vk - 0x41) as usize], ""));
         }
         if meta && (0x30..=0x39).contains(&vk) {
             return Some((DIGITS[(vk - 0x30) as usize], ""));
         }
-        if meta && (0x70..=0x7B).contains(&vk) {
+        if meta && (0x70..=0x87).contains(&vk) {
             let key = FUNCTION_KEYS[(vk - 0x70) as usize];
             return Some((key, key));
         }
@@ -2151,6 +2152,18 @@ mod viewer_kbd_hook {
             0x2E if meta => Some(("Delete", "Delete")),
             0xBE if meta => Some(("Period", "")),
             0xBC if meta => Some(("Comma", "")),
+            0xBA if meta => Some(("Semicolon", "")),
+            0xBB if meta => Some(("Equal", "")),
+            0xBD if meta => Some(("Minus", "")),
+            0xBF if meta => Some(("Slash", "")),
+            0xC0 if meta => Some(("Backquote", "")),
+            0xDB if meta => Some(("BracketLeft", "")),
+            0xDC if meta => Some(("Backslash", "")),
+            0xDD if meta => Some(("BracketRight", "")),
+            0xDE if meta => Some(("Quote", "")),
+            0xE2 if meta => Some(("IntlBackslash", "")),
+            0x0D if meta => Some(("Enter", "Enter")),
+            0x08 if meta => Some(("Backspace", "Backspace")),
             _ => None,
         }
     }
@@ -2169,6 +2182,9 @@ mod viewer_kbd_hook {
             assert_eq!(captured_key(0x1B, false, true, false).unwrap().0, "Escape");
             assert_eq!(captured_key(0x73, true, false, false).unwrap().0, "F4");
             assert_eq!(captured_key(0x52, false, false, true).unwrap().0, "KeyR");
+            assert_eq!(captured_key(0x53, false, false, true).unwrap().0, "KeyS");
+            assert_eq!(captured_key(0xBF, false, false, true).unwrap().0, "Slash");
+            assert_eq!(captured_key(0x87, false, false, true).unwrap().0, "F24");
             assert!(captured_key(0x09, false, false, false).is_none());
             assert!(captured_key(0x43, false, true, false).is_none());
         }
@@ -2243,6 +2259,7 @@ mod viewer_kbd_hook {
                     if is_down || is_up {
                         let alt = (kb.flags.0 & 0x20) != 0 || GetAsyncKeyState(0x12) < 0;
                         let ctrl = GetAsyncKeyState(0x11) < 0;
+                        let shift = GetAsyncKeyState(0x10) < 0;
                         // On key-up the modifier may already be released, so match
                         // the original key-down's recorded suppression as well.
                         let Some(held) = SUPPRESSED.get(kb.vkCode as usize) else {
@@ -2269,6 +2286,7 @@ mod viewer_kbd_hook {
                                 pressed: is_down,
                                 alt,
                                 ctrl,
+                                shift,
                             });
                         }
                         return LRESULT(1);

@@ -579,10 +579,10 @@ export function setViewerKeyboardGrab(active: boolean): Promise<boolean> {
 }
 
 export async function onViewerSystemKey(
-  cb: (ev: { code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean }) => void
+  cb: (ev: { code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean; shift: boolean }) => void
 ): Promise<UnlistenFn> {
   if (!isTauriEnv()) return () => {};
-  return listen<{ code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean }>(
+  return listen<{ code: string; key: string; pressed: boolean; alt: boolean; ctrl: boolean; shift: boolean }>(
     "viewer-system-key",
     (event) => cb(event.payload)
   );

@@ -356,6 +356,11 @@ fn map_key(code: &str, key: &str) -> Option<Key> {
             // so Ctrl+C / Ctrl+V / Win+R / Alt+... combos work reliably from Android & Desktop!
             #[cfg(target_os = "windows")]
             {
+                if let Some(number) = code.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+                    if (13..=24).contains(&number) {
+                        return Some(Key::Other(0x70 + number - 1));
+                    }
+                }
                 if code.len() == 4 && code.starts_with("Key") {
                     let b = code.as_bytes()[3];
                     if b.is_ascii_uppercase() {
