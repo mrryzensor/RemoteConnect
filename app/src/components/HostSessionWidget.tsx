@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  AppWindow,
   MessageSquare,
   Mic,
   MicOff,
@@ -25,6 +26,7 @@ import {
   onPreferencesUpdated,
   resizeWidgetWindow,
   sendHostChat,
+  showMainWindow,
   voiceCallControl,
 } from "../lib/tauriBridge";
 
@@ -268,6 +270,15 @@ export function HostSessionWidget() {
         </div>
 
         <div className="host-widget-actions">
+          <button
+            type="button"
+            className="host-widget-icon-btn"
+            onClick={() => void showMainWindow()}
+            title="Abrir RemoteConnect"
+            aria-label="Abrir RemoteConnect"
+          >
+            <AppWindow size={14} />
+          </button>
           {isConnected && (
             <>
               {voiceState === "active" ? (
