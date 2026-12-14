@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AppWindow,
   MessageSquare,
   Mic,
   MicOff,
@@ -277,7 +276,7 @@ export function HostSessionWidget() {
             title="Abrir RemoteConnect"
             aria-label="Abrir RemoteConnect"
           >
-            <AppWindow size={14} />
+            <img src="/logo.svg" alt="" width={20} height={20} />
           </button>
           {isConnected && (
             <>
