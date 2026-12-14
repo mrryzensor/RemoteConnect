@@ -1311,6 +1311,75 @@ pub(crate) mod shortcut {
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+    struct Installation {
+        version: String,
+        executable: PathBuf,
+        created: Option<u128>,
+        modified: Option<u128>,
+    }
+
+    impl Installation {
+        fn current() -> Result<Self, String> {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            let metadata = std::fs::metadata(&executable).map_err(|e| e.to_string())?;
+            let timestamp = |time: std::io::Result<std::time::SystemTime>| {
+                time.ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+            };
+            Ok(Self {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                executable,
+                created: timestamp(metadata.created()),
+                modified: timestamp(metadata.modified()),
+            })
+        }
+    }
+
+    /// Refresh once per installation, update or executable relocation. Persist the
+    /// marker only after success so an unavailable desktop is retried next launch.
+    pub fn refresh_after_installation() -> Result<(), String> {
+        let current = Installation::current()?;
+        let marker = super::AppConfig::config_path().with_file_name("desktop-shortcut.json");
+        let previous = std::fs::read(&marker).ok()
+            .and_then(|bytes| serde_json::from_slice::<Installation>(&bytes).ok());
+        if previous.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        create()?;
+        let contents = serde_json::to_vec(&current).map_err(|e| e.to_string())?;
+        std::fs::write(marker, contents).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Installation;
+        use std::path::PathBuf;
+
+        #[test]
+        fn installation_marker_detects_updates_and_relocation() {
+            let original = Installation {
+                version: "1.0.0".into(),
+                executable: PathBuf::from(r"C:\Apps\RemoteConnect.exe"),
+                created: Some(1),
+                modified: Some(2),
+            };
+            let bytes = serde_json::to_vec(&original).unwrap();
+            let mut restored: Installation = serde_json::from_slice(&bytes).unwrap();
+            assert!(restored == original);
+            restored.version = "1.0.1".into();
+            assert!(restored != original);
+            restored.version = original.version.clone();
+            restored.executable = PathBuf::from(r"D:\RemoteConnect.exe");
+            assert!(restored != original);
+            restored.executable = original.executable.clone();
+            restored.created = Some(3);
+            assert!(restored != original);
+        }
+    }
+
     pub fn desktop_shortcut_path() -> Option<PathBuf> {
         UserDirs::new()
             .and_then(|u| u.desktop_dir().map(|d| d.join("RemoteConnect.lnk")))
@@ -1351,9 +1420,13 @@ pub(crate) mod shortcut {
         let dir_str = work_dir.replace('\'', "''");
 
         let ps = format!(
-            "$ws = New-Object -ComObject WScript.Shell; \
+            "$ErrorActionPreference = 'Stop'; \
+             $ws = New-Object -ComObject WScript.Shell; \
              $s = $ws.CreateShortcut('{lnk_str}'); \
              $s.TargetPath = '{exe_str}'; \
+             $s.Arguments = ''; \
+             $s.Hotkey = ''; \
+             $s.WindowStyle = 1; \
              $s.WorkingDirectory = '{dir_str}'; \
              $s.IconLocation = '{icon_location}'; \
              $s.Description = 'RemoteConnect — Escritorio Remoto E2E'; \
@@ -3278,6 +3351,12 @@ pub fn run() {
         if !single_instance::acquire_or_notify(bg) {
             return;
         }
+        #[cfg(target_os = "windows")]
+        std::thread::spawn(|| {
+            if let Err(error) = shortcut::refresh_after_installation() {
+                tracing::warn!("No se pudo actualizar el acceso directo: {}", error);
+            }
+        });
         let force_native_flag = args.iter().any(|a| a == "--native");
         let force_webview_flag = args.iter().any(|a| a == "--webview");
 
