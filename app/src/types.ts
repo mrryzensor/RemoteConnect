@@ -155,6 +155,22 @@ export interface DisplayInfo {
   is_primary: boolean;
 }
 
+export type CursorShape =
+  | "default"
+  | "text"
+  | "pointer"
+  | "wait"
+  | "progress"
+  | "crosshair"
+  | "move"
+  | "ew-resize"
+  | "ns-resize"
+  | "nwse-resize"
+  | "nesw-resize"
+  | "not-allowed"
+  | "help"
+  | "hidden";
+
 export interface FileEntry {
   name: string;
   path: string;

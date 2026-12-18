@@ -3,6 +3,7 @@ import {
   type BackstageExecResult,
   type BackstageSysInfo,
   type ClipboardFileInfo,
+  type CursorShape,
   type DisplayInfo,
   type FileEntry,
   type IceServerConfig,
@@ -60,6 +61,7 @@ export interface ViewerCallbacks {
   onVoiceCallControl?: (action: string) => void;
   onChatMessage?: (msg: { sender: string; text: string; timestamp: number }) => void;
   onPrivacyScreenState?: (enabled: boolean) => void;
+  onCursorShape?: (shape: CursorShape) => void;
   onBackstageExecResult?: (res: BackstageExecResult) => void;
   onBackstageSysInfo?: (info: BackstageSysInfo) => void;
   onBackstageActionResult?: (ok: boolean, message: string) => void;
@@ -1850,6 +1852,12 @@ export class RemoteViewerClient {
 
       case "privacy_screen_state": {
         this.cb.onPrivacyScreenState?.(Boolean(msg.enabled));
+        break;
+      }
+
+      case "cursor_shape": {
+        const raw = typeof msg.shape === "string" ? msg.shape : "default";
+        this.cb.onCursorShape?.(raw as CursorShape);
         break;
       }
 

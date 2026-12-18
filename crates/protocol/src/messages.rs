@@ -315,6 +315,11 @@ pub enum SessionMessage {
     /// Host notifies Viewer of current Privacy Screen state.
     PrivacyScreenState { enabled: bool },
 
+    /// Host notifies Viewer when the real OS cursor shape changes
+    /// ("default", "text", "pointer", "wait", "progress", "crosshair", "move",
+    ///  "ew-resize", "ns-resize", "nwse-resize", "nesw-resize", "not-allowed", "help", "hidden").
+    CursorShape { shape: String },
+
     /// Backstage: execute hidden PowerShell/CMD command on Host without interrupting user's screen.
     BackstageExec {
         request_id: String,

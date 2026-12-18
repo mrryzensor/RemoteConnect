@@ -1319,6 +1319,51 @@ fn start_session(
         });
     }
 
+    // 4. Lightweight OS cursor-shape sync task (Windows -> Viewer, 33ms poll, sends only on change)
+    #[cfg(target_os = "windows")]
+    {
+        let settings_poll = settings.clone();
+        let p2p_poll = p2p.clone();
+        let (cursor_tx, mut cursor_rx) = mpsc::unbounded_channel::<&'static str>();
+
+        std::thread::spawn(move || {
+            let mut last_shape: Option<&'static str> = None;
+            let mut was_ready = false;
+            while settings_poll.active.load(Ordering::Relaxed) {
+                let is_ready = p2p_poll.is_control_ready();
+                if !is_ready {
+                    was_ready = false;
+                    std::thread::sleep(Duration::from_millis(80));
+                    continue;
+                }
+                if let Some(shape) = crate::win_gdi::get_current_cursor_shape() {
+                    if !was_ready || last_shape != Some(shape) {
+                        was_ready = true;
+                        last_shape = Some(shape);
+                        if cursor_tx.send(shape).is_err() {
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        });
+
+        let settings_send = settings.clone();
+        let p2p_send = p2p.clone();
+        tokio::spawn(async move {
+            while let Some(shape) = cursor_rx.recv().await {
+                if !settings_send.active.load(Ordering::Relaxed) {
+                    break;
+                }
+                let msg = SessionMessage::CursorShape {
+                    shape: shape.to_string(),
+                };
+                let _ = p2p_send.send_control_if_ready(&msg);
+            }
+        });
+    }
+
     sessions.insert(
         session_id.clone(),
         RunningSession {

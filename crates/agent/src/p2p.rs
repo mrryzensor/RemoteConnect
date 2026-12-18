@@ -482,6 +482,11 @@ impl P2pManager {
     }
 
     #[inline]
+    pub fn is_control_ready(&self) -> bool {
+        self.control_ready.load(Ordering::Acquire)
+    }
+
+    #[inline]
     pub fn media_capacity(&self) -> usize {
         if self.media_congested.load(Ordering::Acquire) {
             return 0;

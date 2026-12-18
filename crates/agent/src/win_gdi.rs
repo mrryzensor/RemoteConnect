@@ -40,7 +40,9 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+    DrawIconEx, GetCursorInfo, GetIconInfo, LoadCursorW, CURSORINFO, CURSOR_SHOWING, DI_NORMAL,
+    ICONINFO, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
+    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_UPARROW, IDC_WAIT,
 };
 
 /// Read the live Windows `CursorBaseSize` (32..256 px) from `Control Panel\Cursors`.
@@ -128,6 +130,72 @@ fn read_live_cursor_base_size() -> i32 {
 
     CACHE.with(|c| c.set((Some(std::time::Instant::now()), size)));
     size
+}
+
+/// Returns the canonical shape name of the live Windows cursor (e.g. `"default"`, `"text"`,
+/// `"pointer"`, `"ew-resize"`, etc.), or `"hidden"` when Windows hides the cursor.
+pub fn get_current_cursor_shape() -> Option<&'static str> {
+    let switched = sync_thread_to_input_desktop();
+
+    thread_local! {
+        static HANDLES: std::cell::RefCell<Vec<(usize, &'static str)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    let load_handles = |out: &mut Vec<(usize, &'static str)>| unsafe {
+        out.clear();
+        let specs = [
+            (IDC_ARROW, "default"),
+            (IDC_IBEAM, "text"),
+            (IDC_HAND, "pointer"),
+            (IDC_WAIT, "wait"),
+            (IDC_APPSTARTING, "progress"),
+            (IDC_CROSS, "crosshair"),
+            (IDC_SIZEALL, "move"),
+            (IDC_SIZEWE, "ew-resize"),
+            (IDC_SIZENS, "ns-resize"),
+            (IDC_SIZENWSE, "nwse-resize"),
+            (IDC_SIZENESW, "nesw-resize"),
+            (IDC_NO, "not-allowed"),
+            (IDC_HELP, "help"),
+            (IDC_UPARROW, "default"),
+        ];
+        for (idc, name) in specs {
+            if let Ok(h) = LoadCursorW(None, idc) {
+                if !h.is_invalid() {
+                    out.push((h.0 as usize, name));
+                }
+            }
+        }
+    };
+
+    HANDLES.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if switched || list.is_empty() {
+            load_handles(&mut list);
+        }
+    });
+
+    unsafe {
+        let mut ci = CURSORINFO {
+            cbSize: mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetCursorInfo(&mut ci).is_err() {
+            return None;
+        }
+        if (ci.flags.0 & CURSOR_SHOWING.0) == 0 || ci.hCursor.is_invalid() {
+            return Some("hidden");
+        }
+        let hval = ci.hCursor.0 as usize;
+        let matched = HANDLES.with(|cell| {
+            cell.borrow()
+                .iter()
+                .find(|(h, _)| *h == hval)
+                .map(|(_, name)| *name)
+        });
+        Some(matched.unwrap_or("default"))
+    }
 }
 
 /// Enable Per-Monitor DPI Awareness v2 so `BitBlt`, `GetCursorInfo`, `GetSystemMetrics`,

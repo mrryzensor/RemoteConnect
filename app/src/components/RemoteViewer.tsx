@@ -64,6 +64,7 @@ import {
   type BackstageSysInfo,
   type ChatMessageItem,
   type ClipboardFileInfo,
+  type CursorShape,
   type DisplayInfo,
   type FileEntry,
   type SessionPermissions,
@@ -222,6 +223,8 @@ export function RemoteViewer({
   });
   const virtualCursorRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
   const cursorElRef = useRef<SVGSVGElement | null>(null);
+  const [remoteCursorShape, setRemoteCursorShape] = useState<Exclude<CursorShape, "hidden">>("default");
+  const [remoteCursorHidden, setRemoteCursorHidden] = useState(false);
   const videoSizeRef = useRef<{ w: number; h: number }>({ w: 1920, h: 1080 });
   const [remoteDims, setRemoteDims] = useState<{ w: number; h: number }>({ w: 1920, h: 1080 });
   const [phoneWindowMode, setIsPhoneWindowMode] = useState(false);
@@ -694,6 +697,36 @@ export function RemoteViewer({
             ? "Pantalla de privacidad activada (monitor físico oscurecido)"
             : "Pantalla de privacidad desactivada"
         );
+      },
+      onCursorShape: (shape) => {
+        if (!isTouchDevice) return;
+        const validShapes: ReadonlySet<string> = new Set([
+          "default",
+          "text",
+          "pointer",
+          "wait",
+          "progress",
+          "crosshair",
+          "move",
+          "ew-resize",
+          "ns-resize",
+          "nwse-resize",
+          "nesw-resize",
+          "not-allowed",
+          "help",
+          "hidden",
+        ]);
+        if (!validShapes.has(shape)) {
+          setRemoteCursorHidden(false);
+          setRemoteCursorShape("default");
+          return;
+        }
+        if (shape === "hidden") {
+          setRemoteCursorHidden(true);
+          return;
+        }
+        setRemoteCursorHidden(false);
+        setRemoteCursorShape((prev) => (prev === shape ? prev : shape));
       },
       onBackstageExecResult: (res) => {
         setBackstageEntries((prev) =>
@@ -3442,28 +3475,187 @@ export function RemoteViewer({
               onWheel={handleWheel}
               onContextMenu={(e) => e.preventDefault()}
             />
-            {isTouchDevice && status === "connected" && permissions.allow_input && (
-              <svg
-                ref={cursorElRef}
-                className="remote-preview-cursor"
-                viewBox="0 0 24 24"
-                width="22"
-                height="22"
-                aria-hidden="true"
-                style={{
-                  left: `${virtualCursorRef.current.x * 100}%`,
-                  top: `${virtualCursorRef.current.y * 100}%`,
-                }}
-              >
-                <path
-                  d="M3 2 L3 19 L8.2 14.4 L11.5 21.2 L14.1 19.9 L10.8 13.1 L17.5 13.1 Z"
-                  fill="#ffffff"
-                  stroke="#0f172a"
-                  strokeWidth="1.8"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
+            {isTouchDevice && status === "connected" && permissions.allow_input && (() => {
+              const activeShape: Exclude<CursorShape, "hidden"> = isPortraitRemote
+                ? "default"
+                : remoteCursorShape;
+              const isArrowHotspot =
+                activeShape === "default" ||
+                activeShape === "progress" ||
+                activeShape === "help";
+              const hotspotClass = isArrowHotspot
+                ? "hotspot-arrow"
+                : activeShape === "pointer"
+                  ? "hotspot-pointer"
+                  : "hotspot-center";
+              return (
+                <svg
+                  ref={cursorElRef}
+                  className={`remote-preview-cursor ${hotspotClass}${
+                    remoteCursorHidden && !isPortraitRemote ? " is-remote-hidden" : ""
+                  }`}
+                  data-shape={activeShape}
+                  viewBox="0 0 24 24"
+                  width="22"
+                  height="22"
+                  aria-hidden="true"
+                  style={{
+                    left: `${virtualCursorRef.current.x * 100}%`,
+                    top: `${virtualCursorRef.current.y * 100}%`,
+                  }}
+                >
+                  {activeShape === "text" && (
+                    <g strokeLinecap="round" strokeLinejoin="round">
+                      <path
+                        d="M8.5 3.5 H15.5 M12 3.5 V20.5 M8.5 20.5 H15.5"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="4.2"
+                      />
+                      <path
+                        d="M8.5 3.5 H15.5 M12 3.5 V20.5 M8.5 20.5 H15.5"
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth="1.9"
+                      />
+                    </g>
+                  )}
+                  {activeShape === "pointer" && (
+                    <path
+                      d="M9 2.2 C9.9 2.2 10.6 2.9 10.6 3.8 V10.2 C11.1 9.8 11.7 9.6 12.3 9.7 C12.9 9.8 13.4 10.2 13.7 10.7 C14.2 10.2 14.9 10.1 15.6 10.3 C16.3 10.5 16.8 11.1 17 11.8 C17.5 11.4 18.2 11.3 18.8 11.6 C19.5 11.9 19.9 12.6 19.9 13.4 V16.4 C19.9 19.5 17.5 21.8 14.4 21.8 H11.8 C9.8 21.8 8.3 20.8 7.3 19.1 L4.4 14.3 C3.9 13.5 4.2 12.5 5 12 C5.7 11.6 6.6 11.8 7.1 12.5 L7.4 12.9 V3.8 C7.4 2.9 8.1 2.2 9 2.2 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.6"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "crosshair" && (
+                    <g strokeLinecap="round">
+                      <path
+                        d="M12 2.5 V21.5 M2.5 12 H21.5"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="4.0"
+                      />
+                      <path
+                        d="M12 2.5 V21.5 M2.5 12 H21.5"
+                        fill="none"
+                        stroke="#0f172a"
+                        strokeWidth="1.8"
+                      />
+                    </g>
+                  )}
+                  {activeShape === "move" && (
+                    <path
+                      d="M12 2 L15 5.4 H13.1 V10.9 H18.6 V9 L22 12 L18.6 15 V13.1 H13.1 V18.6 H15 L12 22 L9 18.6 H10.9 V13.1 H5.4 V15 L2 12 L5.4 9 V10.9 H10.9 V5.4 H9 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.4"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "ew-resize" && (
+                    <path
+                      d="M2 12 L7.2 7.2 V10.5 H16.8 V7.2 L22 12 L16.8 16.8 V13.5 H7.2 V16.8 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "ns-resize" && (
+                    <path
+                      d="M12 2 L16.8 7.2 H13.5 V16.8 H16.8 L12 22 L7.2 16.8 H10.5 V7.2 H7.2 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "nwse-resize" && (
+                    <path
+                      d="M4.2 4.2 L11.5 4.2 L9.1 6.6 L17.4 14.9 L19.8 12.5 L19.8 19.8 L12.5 19.8 L14.9 17.4 L6.6 9.1 L4.2 11.5 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "nesw-resize" && (
+                    <path
+                      d="M19.8 4.2 L19.8 11.5 L17.4 9.1 L9.1 17.4 L11.5 19.8 L4.2 19.8 L4.2 12.5 L6.6 14.9 L14.9 6.6 L12.5 4.2 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.5"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {activeShape === "wait" && (
+                    <g>
+                      <path
+                        d="M6.5 3.5 H17.5 V6.2 L13.6 12 L17.5 17.8 V20.5 H6.5 V17.8 L10.4 12 L6.5 6.2 Z"
+                        fill="#ffffff"
+                        stroke="#0f172a"
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                      />
+                      <path d="M8.8 18 H15.2 L12 13.5 Z" fill="#0f172a" />
+                    </g>
+                  )}
+                  {activeShape === "not-allowed" && (
+                    <g>
+                      <circle cx="12" cy="12" r="8.8" fill="#ffffff" stroke="#dc2626" strokeWidth="2.4" />
+                      <line x1="6.2" y1="6.2" x2="17.8" y2="17.8" stroke="#dc2626" strokeWidth="2.4" strokeLinecap="round" />
+                    </g>
+                  )}
+                  {activeShape === "progress" && (
+                    <g>
+                      <path
+                        d="M3 2 L3 17.5 L7.6 13.4 L10.6 19.5 L12.9 18.3 L10 12.3 L15.8 12.3 Z"
+                        fill="#ffffff"
+                        stroke="#0f172a"
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                      />
+                      <circle cx="17.8" cy="6.8" r="4.1" fill="#ffffff" stroke="#0f172a" strokeWidth="1.2" />
+                      <path d="M17.8 2.7 A4.1 4.1 0 0 1 21.9 6.8" fill="none" stroke="#2563eb" strokeWidth="2.1" strokeLinecap="round" />
+                    </g>
+                  )}
+                  {activeShape === "help" && (
+                    <g>
+                      <path
+                        d="M3 2 L3 17.5 L7.6 13.4 L10.6 19.5 L12.9 18.3 L10 12.3 L15.8 12.3 Z"
+                        fill="#ffffff"
+                        stroke="#0f172a"
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                      />
+                      <circle cx="18.2" cy="6.4" r="4.5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.3" />
+                      <text
+                        x="18.2"
+                        y="9.1"
+                        textAnchor="middle"
+                        fontSize="7.8"
+                        fontWeight="800"
+                        fill="#0f172a"
+                        fontFamily="sans-serif"
+                      >
+                        ?
+                      </text>
+                    </g>
+                  )}
+                  {activeShape === "default" && (
+                    <path
+                      d="M3 2 L3 19 L8.2 14.4 L11.5 21.2 L14.1 19.9 L10.8 13.1 L17.5 13.1 Z"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.8"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </svg>
+              );
+            })()}
           </div>
         </div>
 

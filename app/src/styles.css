@@ -1149,19 +1149,44 @@ html.is-android .viewer-settings-slider {
   position: absolute;
   pointer-events: none;
   z-index: 25;
-  transform: translate(-3px, -2px);
+  --cursor-tx: -3px;
+  --cursor-ty: -2px;
+  transform: translate(var(--cursor-tx), var(--cursor-ty));
+  transform-origin: 3px 2px;
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.78));
-  transition: transform 80ms ease-out, filter 80ms ease-out;
+  transition: transform 80ms ease-out, filter 80ms ease-out, opacity 120ms ease-out;
   will-change: left, top;
 }
 
+.remote-preview-cursor.hotspot-arrow {
+  --cursor-tx: -3px;
+  --cursor-ty: -2px;
+  transform-origin: 3px 2px;
+}
+
+.remote-preview-cursor.hotspot-pointer {
+  --cursor-tx: -8px;
+  --cursor-ty: -2px;
+  transform-origin: 8px 2px;
+}
+
+.remote-preview-cursor.hotspot-center {
+  --cursor-tx: -11px;
+  --cursor-ty: -11px;
+  transform-origin: 11px 11px;
+}
+
+.remote-preview-cursor.is-remote-hidden {
+  opacity: 0.45;
+}
+
 .remote-preview-cursor.dragging {
-  transform: translate(-3px, -2px) scale(1.18);
+  transform: translate(var(--cursor-tx), var(--cursor-ty)) scale(1.18);
   filter: drop-shadow(0 0 6px var(--accent));
 }
 
 .remote-preview-cursor.clicking {
-  transform: translate(-3px, -2px) scale(0.86);
+  transform: translate(var(--cursor-tx), var(--cursor-ty)) scale(0.86);
   filter: drop-shadow(0 0 6px var(--accent));
 }
 
