@@ -17,7 +17,6 @@ import {
   Power,
   RefreshCw,
   Search,
-  Server,
   Settings,
   Sliders,
   Sun,
@@ -136,12 +135,10 @@ function MainApp() {
   const [pendingApproval, setPendingApproval] = useState<IncomingApproval | null>(null);
   const [hostSessions, setHostSessions] = useState<ActiveHostSession[]>([]);
 
-  // Server & App Settings modals
-  const [showServerModal, setShowServerModal] = useState(false);
+  // App Settings modal
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [serverUrlDraft, setServerUrlDraft] = useState("");
-  const [authTokenDraft, setAuthTokenDraft] = useState("");
-  const [deviceNameDraft, setDeviceNameDraft] = useState("");
+  const [selfIdWarning, setSelfIdWarning] = useState(false);
+  const [selfNewDevWarning, setSelfNewDevWarning] = useState(false);
 
   // Access & Permissions modal
   const [showAccessModal, setShowAccessModal] = useState(false);
@@ -283,9 +280,6 @@ function MainApp() {
       if (cfg.preferences?.theme_accent) {
         setThemeAccent(cfg.preferences.theme_accent);
       }
-      setServerUrlDraft(cfg.server_url);
-      setAuthTokenDraft(cfg.auth_token ?? "");
-      setDeviceNameDraft(cfg.device_name);
       const st = await getAgentStatus();
       setAgentStatus(st);
       if (isTauriEnv()) {
@@ -592,6 +586,11 @@ function MainApp() {
       notify("Ingresa un ID de dispositivo válido");
       return;
     }
+    if (clean === normalizeDeviceId(config.device_id)) {
+      setSelfIdWarning(true);
+      notify("No puedes conectarte a tu propio equipo");
+      return;
+    }
     const existingSaved = config.saved_devices.find((d) => d.id === clean);
     const trimmedPin = pin?.trim() || "";
     if (fromQuickForm) {
@@ -650,17 +649,6 @@ function MainApp() {
     if (msg) notify(msg);
   };
 
-  const handleSaveServer = async () => {
-    const updated = await updateServerSettings(
-      serverUrlDraft.trim(),
-      authTokenDraft.trim() || null,
-      deviceNameDraft.trim() || "Mi-Equipo"
-    );
-    setConfig(updated);
-    setShowServerModal(false);
-    notify("Configuración de servidor guardada");
-  };
-
   const handleSaveAccess = async () => {
     const updated = await updateAccessSettings({
       pin: pinDraft.trim() || config.pin,
@@ -678,6 +666,11 @@ function MainApp() {
     const cleanId = normalizeDeviceId(newDevId);
     if (!cleanId || !newDevName.trim()) {
       notify("Completa el nombre y el ID del dispositivo");
+      return;
+    }
+    if (cleanId === normalizeDeviceId(config.device_id)) {
+      setSelfNewDevWarning(true);
+      notify("No puedes guardar tu propio equipo como destino");
       return;
     }
     const dev: SavedDevice = {
@@ -849,7 +842,7 @@ function MainApp() {
               />
               <div>
                 <h1>RemoteConnect</h1>
-                <div className="brand-sub">Rust E2E • v{appVersion}</div>
+                <div className="brand-sub">v{appVersion}</div>
               </div>
             </div>
             <div className="brand-actions">
@@ -1144,30 +1137,6 @@ function MainApp() {
             </div>
           )}
 
-          <div className="card" style={{ marginTop: "auto" }}>
-            <div className="card-title">
-              <span>Servidor Propio (Rust)</span>
-            </div>
-            <div
-              style={{
-                fontFamily: "JetBrains Mono, monospace",
-                fontSize: 11.5,
-                color: "var(--text-secondary)",
-                wordBreak: "break-all",
-                marginBottom: 10,
-              }}
-            >
-              {config.server_url}
-            </div>
-            <button
-              className="btn btn-secondary btn-sm"
-              style={{ width: "100%" }}
-              onClick={() => setShowServerModal(true)}
-            >
-              <Server size={14} />
-              Configurar servidor / token
-            </button>
-          </div>
         </aside>
 
         {/* Main Content Area */}
@@ -1185,10 +1154,6 @@ function MainApp() {
             </div>
 
             <div className="topbar-right">
-              <span className="e2e-pill">
-                <Lock size={12} />
-                Cifrado E2E AES-256-GCM
-              </span>
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => setShowSettingsModal(true)}
@@ -1212,8 +1177,7 @@ function MainApp() {
               <h2>Controlar dispositivo remoto</h2>
               <p>
                 Conéctate a cualquier equipo ingresando su ID de 9 dígitos. Video en tiempo
-                real, audio remoto, transferencia de archivos con Ctrl+C/Ctrl+V y cifrado
-                de extremo a extremo.
+                real, audio remoto y transferencia de archivos con Ctrl+C/Ctrl+V.
               </p>
               <form
                 className="connect-form"
@@ -1229,8 +1193,15 @@ function MainApp() {
                     value={targetIdInput}
                     onChange={(e) => {
                       const nextVal = e.target.value;
-                      setTargetIdInput(nextVal);
                       const clean = normalizeDeviceId(nextVal);
+                      const ownId = normalizeDeviceId(config.device_id);
+                      if (ownId && clean === ownId) {
+                        setSelfIdWarning(true);
+                        notify("No puedes ingresar tu propio ID de equipo");
+                        return;
+                      }
+                      setSelfIdWarning(false);
+                      setTargetIdInput(nextVal);
                       const match = config.saved_devices.find((d) => d.id === clean);
                       if (match?.pin) {
                         setTargetPinInput(match.pin);
@@ -1264,6 +1235,18 @@ function MainApp() {
                   Conectar
                 </button>
               </form>
+              {selfIdWarning && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    color: "var(--danger, #f87171)",
+                  }}
+                >
+                  No puedes ingresar tu propio ID de equipo. Usa el ID del equipo remoto que deseas controlar.
+                </div>
+              )}
               <label
                 style={{
                   display: "inline-flex",
@@ -1489,10 +1472,7 @@ function MainApp() {
             onSaveServer={async (url, token, name) => {
               const updated = await updateServerSettings(url, token, name);
               setConfig(updated);
-              setServerUrlDraft(updated.server_url);
-              setAuthTokenDraft(updated.auth_token ?? "");
-              setDeviceNameDraft(updated.device_name);
-              notify("Configuración de servidor actualizada");
+              notify("Nombre del equipo actualizado");
             }}
             onClose={() => setShowSettingsModal(false)}
           />
@@ -1643,59 +1623,6 @@ function MainApp() {
           </div>
         )}
 
-        {/* Server Settings Modal */}
-        {showServerModal && (
-          <div className="modal-backdrop" onClick={() => setShowServerModal(false)}>
-            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>
-                  <Server size={18} color="var(--accent)" />
-                  Configuración del Servidor Rust
-                </h3>
-                <button className="icon-btn" onClick={() => setShowServerModal(false)}>
-                  <X size={18} />
-                </button>
-              </div>
-              <div className="field">
-                <label>Nombre de este equipo</label>
-                <input
-                  value={deviceNameDraft}
-                  onChange={(e) => setDeviceNameDraft(e.target.value)}
-                  placeholder="Ej. Laptop-David"
-                />
-              </div>
-              <div className="field">
-                <label>URL WebSocket del servidor (ws:// o wss://)</label>
-                <input
-                  value={serverUrlDraft}
-                  onChange={(e) => setServerUrlDraft(e.target.value)}
-                  placeholder="ws://127.0.0.1:8080/ws"
-                />
-              </div>
-              <div className="field">
-                <label>Token de autenticación del servidor (opcional)</label>
-                <input
-                  type="password"
-                  value={authTokenDraft}
-                  onChange={(e) => setAuthTokenDraft(e.target.value)}
-                  placeholder="Dejar vacío si el servidor está en modo abierto"
-                />
-              </div>
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => setShowServerModal(false)}
-                >
-                  Cancelar
-                </button>
-                <button className="btn btn-primary" onClick={handleSaveServer}>
-                  Guardar y reconectar
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Add Saved Device Modal */}
         {showAddDevice && (
           <div className="modal-backdrop" onClick={() => setShowAddDevice(false)}>
@@ -1718,9 +1645,25 @@ function MainApp() {
                 <label>ID de dispositivo (9 dígitos)</label>
                 <input
                   value={newDevId}
-                  onChange={(e) => setNewDevId(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    const clean = normalizeDeviceId(nextVal);
+                    const ownId = normalizeDeviceId(config.device_id);
+                    if (ownId && clean === ownId) {
+                      setSelfNewDevWarning(true);
+                      notify("No puedes guardar tu propio ID de equipo");
+                      return;
+                    }
+                    setSelfNewDevWarning(false);
+                    setNewDevId(nextVal);
+                  }}
                   placeholder="123 456 789"
                 />
+                {selfNewDevWarning && (
+                  <div style={{ marginTop: 4, fontSize: 12, color: "var(--danger, #f87171)" }}>
+                    No puedes ingresar tu propio ID de equipo.
+                  </div>
+                )}
               </div>
               <div className="field">
                 <label>Contraseña o PIN de acceso (opcional)</label>

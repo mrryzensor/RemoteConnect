@@ -2935,10 +2935,6 @@ export function RemoteViewer({
                 : "P2P Directo"
               : transportMode === "relay" ? "TURN Relay" : transportMode === "unknown" ? "Ruta no verificada" : "Conectando P2P..."}
           </span>
-          <span className="viewer-badge">
-            <Lock size={11} />
-            E2E
-          </span>
           {!permissions.allow_input && (
             <span
               className="viewer-badge"
@@ -3117,7 +3113,7 @@ export function RemoteViewer({
           <button
             className={`btn btn-sm ${chatOpen ? "btn-primary" : "btn-secondary"}`}
             onClick={() => setChatOpen((v) => !v)}
-            title="Chat rápido cifrado P2P"
+            title="Chat rápido"
             style={{ position: "relative" }}
           >
             <MessageSquare size={14} />
@@ -4155,7 +4151,7 @@ export function RemoteViewer({
           <div className="viewer-chat-list">
             {chatMessages.length === 0 ? (
               <div className="viewer-chat-empty">
-                Mensajes cifrados E2E directos (nunca pasan por el servidor)
+                Mensajes directos con el equipo remoto
               </div>
             ) : (
               chatMessages.map((m) => (

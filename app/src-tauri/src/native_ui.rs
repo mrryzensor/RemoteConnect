@@ -115,7 +115,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
     enum SettingsTab {
         General,
         Media,
-        Server,
     }
 
     struct ActiveNativeViewer {
@@ -201,9 +200,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         show_settings: bool,
         settings_tab: SettingsTab,
         prefs_draft: UserPreferences,
-        server_url_draft: String,
         device_name_draft: String,
-        auth_token_draft: String,
 
         show_access_modal: bool,
         pin_draft: String,
@@ -216,6 +213,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
         new_dev_name: String,
         new_dev_id: String,
         new_dev_pin: String,
+        self_id_warning: bool,
+        self_new_dev_warning: bool,
 
         show_chat: bool,
         chat_input: String,
@@ -245,9 +244,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
 
             let mut app = Self {
                 prefs_draft: cfg.preferences.clone(),
-                server_url_draft: cfg.server_url.clone(),
                 device_name_draft: cfg.device_name.clone(),
-                auth_token_draft: cfg.auth_token.clone().unwrap_or_default(),
                 pin_draft: cfg.pin.clone(),
                 pin_enabled_draft: cfg.pin_enabled,
                 custom_pw_draft: cfg.custom_password.clone().unwrap_or_default(),
@@ -271,6 +268,8 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                 new_dev_name: String::new(),
                 new_dev_id: String::new(),
                 new_dev_pin: String::new(),
+                self_id_warning: false,
+                self_new_dev_warning: false,
                 show_chat: false,
                 chat_input: String::new(),
                 active_viewer: None,
@@ -493,6 +492,11 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
             let clean = normalize_device_id(device_id);
             if clean.is_empty() {
                 self.notify("Ingresa un ID de dispositivo válido");
+                return;
+            }
+            if clean == normalize_device_id(&self.cfg.device_id) {
+                self.self_id_warning = true;
+                self.notify("No puedes conectarte a tu propio equipo");
                 return;
             }
             if let Some(prev) = self.active_viewer.take() {
@@ -1670,7 +1674,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                             .show(ui, |ui| {
                                                 if chat_msgs.is_empty() {
                                                     ui.label(
-                                                        RichText::new("Chat P2P cifrado directo")
+                                                        RichText::new("Chat directo")
                                                             .size(11.0)
                                                             .color(muted),
                                                     );
@@ -1717,39 +1721,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                         }
                     }
 
-                    // Bottom Server Card
-                    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                        self.card_frame().show(ui, |ui| {
-                            ui.label(
-                                RichText::new("SERVIDOR PROPIO (RUST)")
-                                    .size(10.5)
-                                    .strong()
-                                    .color(muted),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(&self.cfg.server_url)
-                                    .font(FontId::monospace(11.0))
-                                    .color(muted),
-                            );
-                            ui.add_space(8.0);
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 28.0],
-                                    egui::Button::new("Configurar servidor / preferencias"),
-                                )
-                                .clicked()
-                            {
-                                self.prefs_draft = self.cfg.preferences.clone();
-                                self.server_url_draft = self.cfg.server_url.clone();
-                                self.device_name_draft = self.cfg.device_name.clone();
-                                self.auth_token_draft =
-                                    self.cfg.auth_token.clone().unwrap_or_default();
-                                self.settings_tab = SettingsTab::Server;
-                                self.show_settings = true;
-                            }
-                        });
-                    });
                 });
 
             // ============================================================
@@ -1764,10 +1735,7 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("⚙ Configuración").clicked() {
                                 self.prefs_draft = self.cfg.preferences.clone();
-                                self.server_url_draft = self.cfg.server_url.clone();
                                 self.device_name_draft = self.cfg.device_name.clone();
-                                self.auth_token_draft =
-                                    self.cfg.auth_token.clone().unwrap_or_default();
                                 self.settings_tab = SettingsTab::General;
                                 self.show_settings = true;
                             }
@@ -1799,11 +1767,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     }
                                 }
                             }
-                            ui.label(
-                                RichText::new("🔒 Cifrado E2E AES-256-GCM")
-                                    .size(11.5)
-                                    .color(success),
-                            );
                         });
                     });
                 });
@@ -1829,18 +1792,30 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(
-                                    "Conéctate a cualquier equipo ingresando su ID de 9 dígitos. Video H.264, conexión directa P2P WebRTC y cifrado de extremo a extremo.",
+                                    "Conéctate a cualquier equipo ingresando su ID de 9 dígitos. Video H.264 y conexión directa P2P WebRTC.",
                                 )
                                 .size(12.5)
                                 .color(muted),
                             );
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
-                                ui.add(
+                                let prev_target_id = self.target_id_input.clone();
+                                let id_resp = ui.add(
                                     egui::TextEdit::singleline(&mut self.target_id_input)
                                         .hint_text("ID del dispositivo (ej. 482 910 374)")
                                         .desired_width(240.0),
                                 );
+                                if id_resp.changed() {
+                                    let clean_next = normalize_device_id(&self.target_id_input);
+                                    let own_id = normalize_device_id(&self.cfg.device_id);
+                                    if !own_id.is_empty() && clean_next == own_id {
+                                        self.target_id_input = prev_target_id;
+                                        self.self_id_warning = true;
+                                        self.notify("No puedes ingresar tu propio ID de equipo");
+                                    } else {
+                                        self.self_id_warning = false;
+                                    }
+                                }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.target_pin_input)
                                         .hint_text("Contraseña o PIN")
@@ -1860,32 +1835,46 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     .clicked()
                                 {
                                     let id = self.target_id_input.clone();
-                                    let clean_id: String =
-                                        id.chars().filter(|c| c.is_alphanumeric()).collect();
-                                    let pw = self.target_pin_input.trim().to_string();
-                                    if !clean_id.is_empty() && self.remember_password && !pw.is_empty() {
-                                        if let Some(existing) = self
-                                            .cfg
-                                            .saved_devices
-                                            .iter_mut()
-                                            .find(|d| d.id == clean_id)
-                                        {
-                                            existing.pin = Some(pw.clone());
-                                        } else {
-                                            self.cfg.saved_devices.push(SavedDevice {
-                                                id: clean_id.clone(),
-                                                name: format_id(&clean_id),
-                                                pin: Some(pw.clone()),
-                                                notes: None,
-                                                mac_address: None,
-                                            });
+                                    let clean_id = normalize_device_id(&id);
+                                    if clean_id == normalize_device_id(&self.cfg.device_id) {
+                                        self.self_id_warning = true;
+                                        self.notify("No puedes conectarte a tu propio equipo");
+                                    } else {
+                                        let pw = self.target_pin_input.trim().to_string();
+                                        if !clean_id.is_empty() && self.remember_password && !pw.is_empty() {
+                                            if let Some(existing) = self
+                                                .cfg
+                                                .saved_devices
+                                                .iter_mut()
+                                                .find(|d| d.id == clean_id)
+                                            {
+                                                existing.pin = Some(pw.clone());
+                                            } else {
+                                                self.cfg.saved_devices.push(SavedDevice {
+                                                    id: clean_id.clone(),
+                                                    name: format_id(&clean_id),
+                                                    pin: Some(pw.clone()),
+                                                    notes: None,
+                                                    mac_address: None,
+                                                });
+                                            }
+                                            self.cfg.save();
                                         }
-                                        self.cfg.save();
+                                        let pw_opt = if pw.is_empty() { None } else { Some(pw) };
+                                        self.open_native_viewer(ctx, &id, pw_opt);
                                     }
-                                    let pw_opt = if pw.is_empty() { None } else { Some(pw) };
-                                    self.open_native_viewer(ctx, &id, pw_opt);
                                 }
                             });
+                            if self.self_id_warning {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "No puedes ingresar tu propio ID de equipo. Usa el ID del equipo remoto.",
+                                    )
+                                    .size(12.0)
+                                    .color(danger),
+                                );
+                            }
                             ui.add_space(6.0);
                             ui.checkbox(
                                 &mut self.remember_password,
@@ -2083,13 +2072,15 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 SettingsTab::Media,
                                 "Grabaciones y Video",
                             );
-                            ui.selectable_value(&mut self.settings_tab, SettingsTab::Server, "Servidor");
                         });
                         ui.separator();
                         ui.add_space(8.0);
 
                         match self.settings_tab {
                             SettingsTab::General => {
+                                ui.label("Nombre de este equipo:");
+                                ui.text_edit_singleline(&mut self.device_name_draft);
+                                ui.add_space(6.0);
                                 if ui
                                     .checkbox(
                                         &mut self.autostart_enabled,
@@ -2449,33 +2440,6 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                     "Silenciar audio al conectar",
                                 );
                             }
-                            SettingsTab::Server => {
-                                ui.label("Nombre de este equipo:");
-                                ui.text_edit_singleline(&mut self.device_name_draft);
-                                ui.label("URL WebSocket del servidor:");
-                                ui.text_edit_singleline(&mut self.server_url_draft);
-                                ui.label("Token del servidor (opcional):");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.auth_token_draft)
-                                        .password(true),
-                                );
-                                ui.add_space(10.0);
-                                ui.separator();
-                                ui.label("Túnel VPN / Servidor Relay TURN (opcional):");
-                                ui.label("URLs TURN (ej. turn:host:3478, turns:host:443?transport=tcp):");
-                                ui.text_edit_singleline(&mut self.prefs_draft.turn_urls);
-                                ui.label("Usuario TURN:");
-                                ui.text_edit_singleline(&mut self.prefs_draft.turn_username);
-                                ui.label("Contraseña / Credential TURN:");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.prefs_draft.turn_credential)
-                                        .password(true),
-                                );
-                                ui.checkbox(
-                                    &mut self.prefs_draft.force_turn_relay,
-                                    "Forzar modo Relay TURN (para VPNs estrictas)",
-                                );
-                            }
                         }
 
                         ui.add_space(14.0);
@@ -2493,24 +2457,14 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                                 if self.prefs_draft.recordings_dir.trim().is_empty() {
                                     self.prefs_draft.recordings_dir = default_recordings_dir();
                                 }
-                                let server_changed =
-                                    self.server_url_draft.trim() != self.cfg.server_url
-                                        || self.device_name_draft.trim() != self.cfg.device_name
-                                        || self.prefs_draft.turn_urls != self.cfg.preferences.turn_urls
-                                        || self.prefs_draft.turn_username
-                                            != self.cfg.preferences.turn_username
-                                        || self.prefs_draft.turn_credential
-                                            != self.cfg.preferences.turn_credential
-                                        || self.prefs_draft.force_turn_relay
-                                            != self.cfg.preferences.force_turn_relay;
+                                let name_changed =
+                                    self.device_name_draft.trim() != self.cfg.device_name;
                                 self.cfg.preferences = self.prefs_draft.clone();
-                                self.cfg.server_url = self.server_url_draft.trim().to_string();
-                                self.cfg.device_name = self.device_name_draft.trim().to_string();
-                                self.cfg.auth_token =
-                                    Some(self.auth_token_draft.trim().to_string())
-                                        .filter(|s| !s.is_empty());
+                                if !self.device_name_draft.trim().is_empty() {
+                                    self.cfg.device_name = self.device_name_draft.trim().to_string();
+                                }
                                 self.cfg.save();
-                                if server_changed {
+                                if name_changed {
                                     self.restart_agent();
                                 }
                                 self.notify("Configuración guardada");
@@ -2609,7 +2563,26 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                         ui.label("Nombre:");
                         ui.text_edit_singleline(&mut self.new_dev_name);
                         ui.label("ID del dispositivo:");
-                        ui.text_edit_singleline(&mut self.new_dev_id);
+                        let prev_new_id = self.new_dev_id.clone();
+                        let new_id_resp = ui.text_edit_singleline(&mut self.new_dev_id);
+                        if new_id_resp.changed() {
+                            let clean_next = normalize_device_id(&self.new_dev_id);
+                            let own_id = normalize_device_id(&self.cfg.device_id);
+                            if !own_id.is_empty() && clean_next == own_id {
+                                self.new_dev_id = prev_new_id;
+                                self.self_new_dev_warning = true;
+                                self.notify("No puedes guardar tu propio ID de equipo");
+                            } else {
+                                self.self_new_dev_warning = false;
+                            }
+                        }
+                        if self.self_new_dev_warning {
+                            ui.label(
+                                RichText::new("No puedes ingresar tu propio ID de equipo.")
+                                    .size(11.5)
+                                    .color(danger),
+                            );
+                        }
                         ui.label("PIN / Contraseña (opcional):");
                         ui.add(egui::TextEdit::singleline(&mut self.new_dev_pin).password(true));
                         ui.add_space(10.0);
@@ -2621,7 +2594,10 @@ pub fn run_native_fallback(cfg: crate::AppConfig, start_in_background: bool) {
                             .clicked()
                         {
                             let clean = normalize_device_id(&self.new_dev_id);
-                            if !clean.is_empty() && !self.new_dev_name.trim().is_empty() {
+                            if clean == normalize_device_id(&self.cfg.device_id) {
+                                self.self_new_dev_warning = true;
+                                self.notify("No puedes guardar tu propio equipo como destino");
+                            } else if !clean.is_empty() && !self.new_dev_name.trim().is_empty() {
                                 let dev = SavedDevice {
                                     id: clean.clone(),
                                     name: self.new_dev_name.trim().to_string(),

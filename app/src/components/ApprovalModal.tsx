@@ -26,8 +26,8 @@ export function ApprovalModal({ request, defaultPermissions, onDecision }: Props
         </div>
         <p style={{ fontSize: 13.5, color: "var(--text-secondary)", lineHeight: 1.55 }}>
           <strong style={{ color: "var(--text-primary)" }}>{request.viewer_name}</strong>{" "}
-          solicita conectarse a este equipo mediante túnel cifrado E2E. Elige los
-          permisos que deseas otorgar para esta sesión:
+          solicita conectarse a este equipo. Elige los permisos que deseas otorgar para
+          esta sesión:
         </p>
 
         <div

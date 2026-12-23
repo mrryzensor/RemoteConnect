@@ -6,7 +6,6 @@ import {
   FolderOpen,
   Monitor,
   RotateCcw,
-  Server,
   Settings,
   Sliders,
   Video,
@@ -52,7 +51,7 @@ interface Props {
   onClose: () => void;
 }
 
-type TabId = "general" | "media" | "server";
+type TabId = "general" | "media";
 
 export function SettingsModal({
   config,
@@ -80,9 +79,7 @@ export function SettingsModal({
 
   const [tab, setTab] = useState<TabId>("general");
   const [prefs, setPrefs] = useState<UserPreferences>(initialPrefs);
-  const [serverUrl, setServerUrl] = useState(config.server_url);
   const [deviceName, setDeviceName] = useState(config.device_name);
-  const [authToken, setAuthToken] = useState(config.auth_token ?? "");
   const [saving, setSaving] = useState(false);
   const [shortcutExists, setShortcutExists] = useState(true);
   const [creatingShortcut, setCreatingShortcut] = useState(false);
@@ -106,14 +103,11 @@ export function SettingsModal({
     setSaving(true);
     try {
       await onSavePreferences(prefs);
-      const serverChanged =
-        serverUrl.trim() !== config.server_url ||
-        deviceName.trim() !== config.device_name ||
-        (authToken.trim() || null) !== (config.auth_token ?? null);
-      if (serverChanged) {
+      const nameChanged = deviceName.trim() !== config.device_name;
+      if (nameChanged) {
         await onSaveServer(
-          serverUrl.trim() || config.server_url,
-          authToken.trim() || null,
+          config.server_url,
+          config.auth_token ?? null,
           deviceName.trim() || config.device_name
         );
       }
@@ -151,17 +145,20 @@ export function SettingsModal({
             <Video size={14} />
             Grabaciones y Video
           </button>
-          <button
-            className={`settings-tab ${tab === "server" ? "active" : ""}`}
-            onClick={() => setTab("server")}
-          >
-            <Server size={14} />
-            Servidor y Red
-          </button>
         </div>
 
         {tab === "general" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="field">
+                <label>Nombre de este equipo</label>
+                <input
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Mi-PC-Oficina"
+                />
+              </div>
+            </div>
             {isDesktopTauri && (
               <>
                 <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -986,99 +983,6 @@ export function SettingsModal({
                   <option value="two_finger_tap">Toque rápido con 2 dedos</option>
                 </select>
               </div>
-            </div>
-          </div>
-        )}
-
-        {tab === "server" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="field">
-                <label>Nombre de este equipo</label>
-                <input
-                  value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                  placeholder="Mi-PC-Oficina"
-                />
-              </div>
-              <div className="field">
-                <label>URL WebSocket del Servidor</label>
-                <input
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  placeholder="wss://remote.2mail.us/ws"
-                />
-              </div>
-              <div className="field">
-                <label>Token del servidor (opcional)</label>
-                <input
-                  type="password"
-                  value={authToken}
-                  onChange={(e) => setAuthToken(e.target.value)}
-                  placeholder="Dejar vacío si el servidor es abierto"
-                />
-              </div>
-            </div>
-
-            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div>
-                <strong>Túnel VPN / Servidor Relay TURN (opcional)</strong>
-                <div className="toggle-desc">
-                  Necesario cuando ambos equipos están detrás de VPN comerciales o NAT simétrico estricto
-                  que bloquea conexiones UDP directas. También puede distribuirse desde el servidor Rust.
-                </div>
-              </div>
-              <div className="field">
-                <label>URLs TURN / TURNS (separadas por coma)</label>
-                <input
-                  value={prefs.turn_urls}
-                  onChange={(e) => setPrefs((p) => ({ ...p, turn_urls: e.target.value }))}
-                  placeholder="turn:tu-servidor:3478, turns:tu-servidor:443?transport=tcp"
-                />
-              </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
-                  gap: 10,
-                }}
-              >
-                <div className="field">
-                  <label>Usuario TURN</label>
-                  <input
-                    value={prefs.turn_username}
-                    onChange={(e) => setPrefs((p) => ({ ...p, turn_username: e.target.value }))}
-                    placeholder="usuario"
-                  />
-                </div>
-                <div className="field">
-                  <label>Credential / Contraseña TURN</label>
-                  <input
-                    type="password"
-                    value={prefs.turn_credential}
-                    onChange={(e) => setPrefs((p) => ({ ...p, turn_credential: e.target.value }))}
-                    placeholder="contraseña"
-                  />
-                </div>
-              </div>
-              <label className="toggle-row">
-                <div>
-                  <strong>Forzar modo Relay TURN</strong>
-                  <div className="toggle-desc">
-                    Usa el servidor TURN para transmitir la sesión. Desactivado: solo conexión directa, sin tráfico de sesión por el servidor.
-                  </div>
-                </div>
-                <span className="switch">
-                  <input
-                    type="checkbox"
-                    checked={prefs.force_turn_relay}
-                    onChange={(e) =>
-                      setPrefs((p) => ({ ...p, force_turn_relay: e.target.checked }))
-                    }
-                  />
-                  <span className="switch-slider" />
-                </span>
-              </label>
             </div>
           </div>
         )}

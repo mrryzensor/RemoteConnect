@@ -52,7 +52,7 @@ export function FileTransferModal({
         <div className="modal-header">
           <h3>
             <Folder size={18} color="var(--accent)" />
-            Transferencia de archivos y carpetas (E2E)
+            Transferencia de archivos y carpetas
           </h3>
           <button className="icon-btn" onClick={onClose}>
             <X size={18} />

@@ -312,7 +312,7 @@ export class RemoteViewerClient {
     this.cleanupConnectionOnly();
     this.manualDisconnect = false;
     this.lastConnectParams = params;
-    this.cb.onStatus("connecting", "Estableciendo túnel E2E...");
+    this.cb.onStatus("connecting", "Conectando con el equipo remoto...");
 
     this.keyPair = await E2eKeyPair.generate();
 
@@ -524,7 +524,7 @@ export class RemoteViewerClient {
         const sessionId = msg.session_id as string;
         const hostPub = msg.host_public_key as string;
         if (!this.keyPair || !hostPub) {
-          this.cb.onStatus("disconnected", "Error en intercambio de claves E2E");
+          this.cb.onStatus("disconnected", "Error al iniciar la sesión segura");
           this.disconnect();
           return;
         }
@@ -861,8 +861,8 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "No se pudo establecer el túnel directo. Revisa la red y el firewall; puedes activar TURN en Configuración si necesitas un intermediario."
-                : "No se pudo establecer el túnel P2P directo (el VPN o firewall puede bloquear UDP). Configura un servidor TURN en Configuración → Servidor y Red."
+                ? "No se pudo establecer la conexión directa. Revisa tu conexión a internet o el firewall."
+                : "No se pudo establecer la conexión directa. Si usas VPN o una red restrictiva, intenta cambiar de red o desactivar la VPN."
             );
           }
         }
@@ -1080,8 +1080,8 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "Tiempo de espera agotado al establecer el túnel. Revisa la red o activa TURN en Configuración."
-                : "Tiempo de espera agotado (si usas VPN o NAT estricto, configura un servidor TURN en Configuración → Servidor y Red)."
+                ? "Tiempo de espera agotado al establecer la conexión. Revisa tu red e intenta nuevamente."
+                : "Tiempo de espera agotado al establecer la conexión. Si usas VPN o una red restrictiva, intenta nuevamente desde otra red."
             );
           }
         }
@@ -1152,7 +1152,7 @@ export class RemoteViewerClient {
       if (this.rtcPc === pc && this.p2pMediaReady) {
         if (isRelay) {
           this.cb.onTransportChange?.("relay", false);
-          this.cb.onStatus("connected", "Túnel TURN Relay (E2E) activo");
+          this.cb.onStatus("connected", "Conexión TURN Relay activa");
         } else if (isLan) {
           this.cb.onTransportChange?.("p2p", true);
           this.cb.onStatus("connected", "P2P Red Local (Ultra HD)");

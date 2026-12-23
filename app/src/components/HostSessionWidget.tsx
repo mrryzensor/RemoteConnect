@@ -216,7 +216,7 @@ export function HostSessionWidget() {
       <div className="host-widget-chat-list">
         {chatMessages.length === 0 ? (
           <div className="host-widget-chat-empty">
-            Chat cifrado P2P directo con {current?.viewer_name}
+            Chat directo con {current?.viewer_name}
           </div>
         ) : (
           chatMessages.map((m) => (
