@@ -70,20 +70,16 @@ export async function getAgentStatus(): Promise<string> {
 }
 
 export async function updateServerSettings(
-  serverUrl: string,
-  authToken: string | null,
+  _serverUrl: string,
+  _authToken: string | null,
   deviceName: string
 ): Promise<AppConfig> {
   if (isTauriEnv()) {
     return invoke<AppConfig>("update_server_settings", {
-      serverUrl,
-      authToken,
       deviceName,
     });
   }
   const cfg = loadWebConfig();
-  cfg.server_url = serverUrl;
-  cfg.auth_token = authToken?.trim() ? authToken.trim() : null;
   cfg.device_name = deviceName;
   saveWebConfig(cfg);
   return cfg;

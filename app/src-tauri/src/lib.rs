@@ -2125,15 +2125,14 @@ fn relaunch_with_ui_mode(app: AppHandle, state: State<'_, DesktopState>, ui_mode
 fn update_server_settings(
     app: AppHandle,
     state: State<'_, DesktopState>,
-    server_url: String,
-    auth_token: Option<String>,
     device_name: String,
 ) -> AppConfig {
+    let clean_name = device_name.trim().to_string();
     {
         let mut cfg = state.config.lock().unwrap();
-        cfg.server_url = server_url;
-        cfg.auth_token = auth_token.filter(|t| !t.trim().is_empty());
-        cfg.device_name = device_name;
+        if !clean_name.is_empty() {
+            cfg.device_name = clean_name;
+        }
         cfg.save();
     }
     spawn_embedded_agent(&app, &state);
