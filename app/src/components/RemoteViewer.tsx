@@ -1424,6 +1424,17 @@ export function RemoteViewer({
     if (e.touches.length === 2) {
       const t0 = e.touches[0];
       const t1 = e.touches[1];
+      if (ts.pendingTapTimer !== null) {
+        window.clearTimeout(ts.pendingTapTimer);
+        ts.pendingTapTimer = null;
+      }
+      if (ts.isDragging) {
+        const cur = virtualCursorRef.current;
+        clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
+        ts.isDragging = false;
+        cursorElRef.current?.classList.remove("dragging");
+      }
+      ts.pendingDrag = false;
       ts.wasTwoFinger = true;
       ts.twoFingerMoved = false;
       ts.twoFingerStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
@@ -1502,9 +1513,20 @@ export function RemoteViewer({
       const midX = (t0.clientX + t1.clientX) / 2;
       const midY = (t0.clientY + t1.clientY) / 2;
 
+      if (!ts.wasTwoFinger || ts.twoFingerStartDist <= 8) {
+        ts.wasTwoFinger = true;
+        ts.twoFingerMoved = false;
+        ts.twoFingerStartDist = dist;
+        ts.twoFingerStartZoom = zoomRef.current;
+        ts.twoFingerMidX = midX;
+        ts.twoFingerMidY = midY;
+        ts.lastY = midY;
+        return;
+      }
+
       const prevZoom = zoomRef.current;
       let nextZoom = prevZoom;
-      if (ts.twoFingerStartDist > 8 && Math.abs(dist - ts.twoFingerStartDist) > 2) {
+      if (Math.abs(dist - ts.twoFingerStartDist) > 2) {
         ts.twoFingerMoved = true;
         const ratio = dist / ts.twoFingerStartDist;
         nextZoom = Math.max(1.0, Math.min(4.0, ts.twoFingerStartZoom * ratio));
@@ -1512,7 +1534,7 @@ export function RemoteViewer({
 
       const moveDx = midX - ts.twoFingerMidX;
       const moveDy = midY - ts.twoFingerMidY;
-      if (Math.hypot(moveDx, moveDy) > 1.5 || nextZoom !== prevZoom) {
+      if (Math.hypot(moveDx, moveDy) > 1.5 || Math.abs(nextZoom - prevZoom) > 0.0001) {
         ts.twoFingerMoved = true;
         if (nextZoom > 1.01 || prevZoom > 1.01) {
           // Focal-point zoom + 2-finger pan directly on GPU compositor (0 React re-renders!)
@@ -1535,6 +1557,11 @@ export function RemoteViewer({
           ts.lastY = midY;
         }
       }
+      return;
+    }
+
+    // Ignore leftover single finger right after a 2-finger pinch/pan until all fingers lift
+    if (ts.wasTwoFinger) {
       return;
     }
 
@@ -1697,15 +1724,21 @@ export function RemoteViewer({
     if (ts.wasTwoFinger || ts.rightClicked || ts.moved) {
       ts.pendingDrag = false;
       if (ts.wasTwoFinger && e.touches.length === 0) {
-        const finalZ = zoomRef.current <= 1.02 ? 1.0 : Math.round(zoomRef.current * 100) / 100;
+        const finalZ =
+          zoomRef.current <= 1.02
+            ? 1.0
+            : Math.min(4.0, Math.round(zoomRef.current * 100) / 100);
         const finalPan = clampPan(finalZ, panRef.current.x, panRef.current.y);
         zoomRef.current = finalZ;
         panRef.current = finalPan;
+        ts.wasTwoFinger = false;
+        ts.twoFingerMoved = false;
+        ts.twoFingerStartDist = 0;
         applyTransformDom(finalZ, finalPan.x, finalPan.y);
         setZoom(finalZ);
         setPan(finalPan);
       }
-      if (touchMode === "cursor" && ts.moved) {
+      if (touchMode === "cursor" && ts.moved && !ts.wasTwoFinger) {
         const cur = virtualCursorRef.current;
         clientRef.current?.sendMouseMove(cur.x, cur.y);
         setVirtualCursor({ ...cur });
@@ -3442,13 +3475,44 @@ export function RemoteViewer({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={() => {
+          const ts = touchStateRef.current;
+          if (ts.longPressTimer !== null) {
+            window.clearTimeout(ts.longPressTimer);
+            ts.longPressTimer = null;
+          }
+          if (ts.pendingTapTimer !== null) {
+            window.clearTimeout(ts.pendingTapTimer);
+            ts.pendingTapTimer = null;
+          }
+          if (ts.isDragging) {
+            const cur = virtualCursorRef.current;
+            clientRef.current?.sendMouseButton("left", false, cur.x, cur.y);
+            ts.isDragging = false;
+            cursorElRef.current?.classList.remove("dragging");
+          }
+          ts.pendingDrag = false;
+          ts.wasTwoFinger = false;
+          ts.twoFingerMoved = false;
+          ts.twoFingerStartDist = 0;
+          const finalZ =
+            zoomRef.current <= 1.02
+              ? 1.0
+              : Math.min(4.0, Math.round(zoomRef.current * 100) / 100);
+          const finalPan = clampPan(finalZ, panRef.current.x, panRef.current.y);
+          zoomRef.current = finalZ;
+          panRef.current = finalPan;
+          applyTransformDom(finalZ, finalPan.x, finalPan.y);
+          setZoom(finalZ);
+          setPan(finalPan);
+        }}
         onContextMenu={(e) => e.preventDefault()}
       >
         <div
           ref={canvasWrapRef}
           className="viewer-canvas-wrap"
           style={{
-            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            transform: `translate3d(${panRef.current.x.toFixed(2)}px, ${panRef.current.y.toFixed(2)}px, 0) scale(${zoomRef.current.toFixed(4)})`,
             transformOrigin: "center center",
           }}
         >

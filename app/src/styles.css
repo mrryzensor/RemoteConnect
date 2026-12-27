@@ -1361,13 +1361,43 @@ html.is-android .viewer-settings-slider {
   max-height: 90vh;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 20px;
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
   animation: scaleIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.modal-card::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.modal-card::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 14px 0;
+}
+
+.modal-card::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.modal-card::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.modal-card::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .modal-card.wide {
@@ -1465,11 +1495,46 @@ html.is-android .modal-card.wide {
 .file-list {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
   min-height: 280px;
   max-height: 400px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.file-list::-webkit-scrollbar,
+.backstage-terminal-output::-webkit-scrollbar,
+.backstage-scroll-body::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+.file-list::-webkit-scrollbar-track,
+.backstage-terminal-output::-webkit-scrollbar-track,
+.backstage-scroll-body::-webkit-scrollbar-track {
+  background: transparent;
+  margin: 8px 0;
+}
+
+.file-list::-webkit-scrollbar-thumb,
+.backstage-terminal-output::-webkit-scrollbar-thumb,
+.backstage-scroll-body::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.file-list::-webkit-scrollbar-thumb:hover,
+.backstage-terminal-output::-webkit-scrollbar-thumb:hover,
+.backstage-scroll-body::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 .file-row {
@@ -2527,6 +2592,8 @@ html.is-android .viewer-shell.fullscreen .special-keys-dock {
 .backstage-modal {
   width: min(860px, 95vw);
   max-height: 86vh;
+  overflow: hidden;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -2642,6 +2709,10 @@ html.is-android .viewer-shell.fullscreen .special-keys-dock {
   min-height: 240px;
   max-height: 46vh;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
   background: #0d1117;
   color: #e6edf3;
   border: 1px solid var(--border-strong);
@@ -2729,6 +2800,10 @@ html.is-android .viewer-shell.fullscreen .special-keys-dock {
 
 .backstage-scroll-body {
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
   max-height: 62vh;
   display: flex;
   flex-direction: column;
@@ -2847,7 +2922,8 @@ html.is-android .viewer-shell.fullscreen .special-keys-dock {
 .backstage-table-wrap {
   border: 1px solid var(--border);
   border-radius: 10px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .backstage-table {
