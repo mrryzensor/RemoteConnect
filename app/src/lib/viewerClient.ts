@@ -699,13 +699,14 @@ export class RemoteViewerClient {
       const cred = (credential ?? "").trim();
       if (turnUrls.length > 0 && user && cred) {
         hasTurn = true;
-        if (this.lastConnectParams?.forceTurnRelay) {
-          iceServers.push({
-            urls: turnUrls,
-            username: user,
-            credential: cred,
-          });
-        }
+        // Include TURN servers as automatic fallback under `iceTransportPolicy: "all"`.
+        // Direct LAN (`host`) and P2P (`srflx`) candidates are always preferred first;
+        // TURN relay is only selected when direct UDP hole-punching is blocked (e.g. VPN / symmetric NAT).
+        iceServers.push({
+          urls: turnUrls,
+          username: user,
+          credential: cred,
+        });
       }
     };
 
@@ -730,8 +731,10 @@ export class RemoteViewerClient {
       }
     }
 
-    const forceRelay = Boolean(this.lastConnectParams?.forceTurnRelay);
-    if (forceRelay && !hasTurn) {
+    const forceRelay =
+      Boolean(this.lastConnectParams?.forceTurnRelay) ||
+      (hasTurn && this.p2pRetryCount >= 2);
+    if (Boolean(this.lastConnectParams?.forceTurnRelay) && !hasTurn) {
       throw new Error("TURN está activado pero no hay un servidor con credenciales válidas.");
     }
 
@@ -740,6 +743,7 @@ export class RemoteViewerClient {
       config: {
         iceServers,
         iceTransportPolicy: forceRelay ? "relay" : "all",
+        iceCandidatePoolSize: 2,
       },
     };
   }
@@ -849,7 +853,9 @@ export class RemoteViewerClient {
         ) {
           if (!wasConnected && this.p2pRetryCount < 3) {
             this.p2pRetryCount++;
-            const viaTurn = hasTurn && Boolean(this.lastConnectParams?.forceTurnRelay);
+            const viaTurn =
+              hasTurn &&
+              (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 2);
             this.cb.onStatus(
               "connecting",
               viaTurn
@@ -861,7 +867,7 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "No se pudo establecer la conexión directa. Revisa tu conexión a internet o el firewall."
+                ? "No se pudo establecer la conexión (directa ni TURN). Revisa tu red o firewall."
                 : "No se pudo establecer la conexión directa. Si usas VPN o una red restrictiva, intenta cambiar de red o desactivar la VPN."
             );
           }
@@ -1067,7 +1073,9 @@ export class RemoteViewerClient {
         ) {
           if (this.p2pRetryCount < 3) {
             this.p2pRetryCount++;
-            const viaTurn = hasTurn && Boolean(this.lastConnectParams?.forceTurnRelay);
+            const viaTurn =
+              hasTurn &&
+              (Boolean(this.lastConnectParams?.forceTurnRelay) || this.p2pRetryCount >= 2);
             this.cb.onStatus(
               "connecting",
               viaTurn
@@ -1080,7 +1088,7 @@ export class RemoteViewerClient {
             this.cb.onStatus(
               "disconnected",
               hasTurn
-                ? "Tiempo de espera agotado al establecer la conexión. Revisa tu red e intenta nuevamente."
+                ? "Tiempo de espera agotado al establecer la conexión (directa y TURN). Intenta nuevamente."
                 : "Tiempo de espera agotado al establecer la conexión. Si usas VPN o una red restrictiva, intenta nuevamente desde otra red."
             );
           }

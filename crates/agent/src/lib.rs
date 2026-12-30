@@ -811,6 +811,20 @@ async fn handle_connection(
                                     permissions: SessionPermissions::default(),
                                 });
                             } else {
+                                // Replace any stale pending approval request from the same viewer
+                                // so retries always show one fresh, valid approval dialog.
+                                let stale_ids: Vec<String> = pending
+                                    .iter()
+                                    .filter(|(_, p)| p.viewer_name == viewer_name)
+                                    .map(|(k, _)| k.clone())
+                                    .collect();
+                                for old_sid in stale_ids {
+                                    pending.remove(&old_sid);
+                                    let _ = event_tx.send(AgentEvent::SessionEnded {
+                                        session_id: old_sid,
+                                        reason: "Replaced by a newer approval request".into(),
+                                    });
+                                }
                                 pending.insert(session_id.clone(), PendingApproval {
                                     viewer_name: viewer_name.clone(),
                                     viewer_public_key,

@@ -3171,9 +3171,12 @@ pub fn run() {
                 let (bcast_tx, _) = tokio::sync::broadcast::channel::<String>(64);
                 let active_list: std::sync::Arc<Mutex<Vec<(String, String)>>> =
                     std::sync::Arc::new(Mutex::new(Vec::new()));
+                let pending_list: std::sync::Arc<Mutex<Vec<(String, String)>>> =
+                    std::sync::Arc::new(Mutex::new(Vec::new()));
                 {
                     let bcast_srv = bcast_tx.clone();
                     let active_srv = active_list.clone();
+                    let pending_srv = pending_list.clone();
                     let handle_srv = handle.clone();
                     tokio::spawn(async move {
                         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -3181,6 +3184,8 @@ pub fn run() {
                             while let Ok((stream, _)) = listener.accept().await {
                                 let mut rx = bcast_srv.subscribe();
                                 let snapshot = active_srv.lock().unwrap().clone();
+                                let pending_snapshot = pending_srv.lock().unwrap().clone();
+                                let pending_cmd = pending_srv.clone();
                                 let h = handle_srv.clone();
                                 tokio::spawn(async move {
                                     let (rd, mut wr) = stream.into_split();
@@ -3195,6 +3200,19 @@ pub fn run() {
                                     // Replay any currently active sessions immediately
                                     for (sid, vname) in snapshot {
                                         let ev = AgentEvent::SessionStarted {
+                                            session_id: sid,
+                                            viewer_name: vname,
+                                        };
+                                        if let Ok(mut line) = serde_json::to_string(&ev) {
+                                            line.push('\n');
+                                            if wr.write_all(line.as_bytes()).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    // Replay any pending approval requests immediately so the GUI never misses a modal
+                                    for (sid, vname) in pending_snapshot {
+                                        let ev = AgentEvent::IncomingRequest {
                                             session_id: sid,
                                             viewer_name: vname,
                                         };
@@ -3239,6 +3257,10 @@ pub fn run() {
                                                                     accepted,
                                                                     permissions,
                                                                 } => {
+                                                                    pending_cmd
+                                                                        .lock()
+                                                                        .unwrap()
+                                                                        .retain(|(s, _)| s != &session_id);
                                                                     h.respond_approval(
                                                                         session_id,
                                                                         accepted,
@@ -3280,7 +3302,16 @@ pub fn run() {
                     tokio::select! {
                         Some(ev) = ev_rx.recv() => {
                             match &ev {
+                                AgentEvent::IncomingRequest { session_id, viewer_name } => {
+                                    let mut plist = pending_list.lock().unwrap();
+                                    plist.retain(|(s, v)| s != session_id && v != viewer_name);
+                                    plist.push((session_id.clone(), viewer_name.clone()));
+                                }
                                 AgentEvent::SessionStarted { session_id, viewer_name } => {
+                                    pending_list
+                                        .lock()
+                                        .unwrap()
+                                        .retain(|(s, v)| s != session_id && v != viewer_name);
                                     let mut list = active_list.lock().unwrap();
                                     list.retain(|(s, _)| s != session_id);
                                     list.push((session_id.clone(), viewer_name.clone()));
@@ -3299,6 +3330,7 @@ pub fn run() {
                                     );
                                 }
                                 AgentEvent::SessionEnded { session_id, .. } => {
+                                    pending_list.lock().unwrap().retain(|(s, _)| s != session_id);
                                     active_list.lock().unwrap().retain(|(s, _)| s != session_id);
                                 }
                                 _ => {}

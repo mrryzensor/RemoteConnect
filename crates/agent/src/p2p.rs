@@ -101,9 +101,10 @@ pub fn build_rtc_config(
         }
         let u_trim = user.map(str::trim).unwrap_or("");
         let c_trim = cred.map(str::trim).unwrap_or("");
-        // TURN carries session traffic through the server. Use it only when the
-        // user explicitly opts in; the default is a direct-only connection.
-        if overrides.force_relay && !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
+        // Include TURN servers as automatic fallback under `RTCIceTransportPolicy::All`.
+        // WebRTC always prefers direct LAN (`host`) and direct P2P (`srflx`) first;
+        // TURN relay is used only when VPN / symmetric NAT blocks direct UDP.
+        if !turn_udp_urls.is_empty() && !u_trim.is_empty() && !c_trim.is_empty() {
             servers.push(RTCIceServer {
                 urls: turn_udp_urls,
                 username: u_trim.to_string(),
@@ -159,10 +160,10 @@ mod ice_tests {
     }
 
     #[test]
-    fn relay_requires_explicit_opt_in() {
+    fn default_includes_turn_as_fallback_with_all_policy() {
         let direct = build_rtc_config(&[turn_server()], &TurnOverrides::default());
         assert_eq!(direct.ice_transport_policy, RTCIceTransportPolicy::All);
-        assert!(!direct.ice_servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn:")));
+        assert!(direct.ice_servers.iter().flat_map(|s| &s.urls).any(|u| u.starts_with("turn:")));
 
         let relay = build_rtc_config(&[turn_server()], &TurnOverrides {
             force_relay: true,

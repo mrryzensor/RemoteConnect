@@ -298,12 +298,19 @@ function MainApp() {
       if (!isTauriEnv()) return;
       void getPendingApproval().then((pending) => {
         if (pending) {
-          setPendingApproval(pending);
+          setPendingApproval((prev) =>
+            prev && prev.session_id === pending.session_id ? prev : pending
+          );
         }
       });
     };
     window.addEventListener("focus", syncPendingOnFocus);
     document.addEventListener("visibilitychange", syncPendingOnFocus);
+    // Lightweight local fallback poll guarantees a pending approval modal is never missed
+    // even if a native event fired while the WebView was resuming or hidden in the tray.
+    const pendingSyncTimer = isTauriEnv()
+      ? window.setInterval(syncPendingOnFocus, 2000)
+      : undefined;
 
     let unlisten: (() => void) | undefined;
     let unlistenCfg: (() => void) | undefined;
@@ -389,6 +396,9 @@ function MainApp() {
     return () => {
       unlisten?.();
       unlistenCfg?.();
+      if (pendingSyncTimer !== undefined) {
+        window.clearInterval(pendingSyncTimer);
+      }
       window.removeEventListener("focus", syncPendingOnFocus);
       document.removeEventListener("visibilitychange", syncPendingOnFocus);
     };
